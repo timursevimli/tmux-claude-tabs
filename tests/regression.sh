@@ -1408,6 +1408,8 @@ idrow() { CLAUDE_TABS_PLAIN=1 "$REPO/scripts/agents.sh" 2>/dev/null |
 ck "a record whose startedAt matches the process is live" "$(idrow)" "1"
 mkfix "$(( $(date +%s) - 86400 ))"     # same pid, started a day earlier: recycled
 ck "a record whose startedAt does not match is dropped" "$(idrow)" "0"
+mkfix "$(( $(date +%s) + 86400 ))"     # record newer than the process: restarted in place
+ck "a session restarted in place under the same pid is live" "$(idrow)" "1"
 # A record with no startedAt at all must still work — the field is only used
 # when it is there.
 printf '%s' "{\"pid\":$IDP,\"sessionId\":\"idsess\",\"kind\":\"interactive\",\"status\":\"busy\",\"cwd\":\"/tmp\",\"statusUpdatedAt\":$(( $(date +%s) * 1000 )),\"tmux\":\"$(tmux display -p -t "$IDW" '#{session_name}:#{window_id}.#{pane_id}')\"}" > "/tmp/fakesup/$IDP.json"

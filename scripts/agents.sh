@@ -195,8 +195,8 @@ if [ "$sup_files" = 1 ]; then
 			# record then badged a pane for a session that is gone. startedAt
 			# is the field to check — an epoch, so no timezone to misread,
 			# unlike procStart, which is written UTC in a local-looking shape.
-			# Measured against every live session on a machine with days of
-			# uptime, it sits within 0-5s of the process's real start.
+			# It is never earlier than the process's real start, but can be days
+			# later: Claude Code restarts itself in place under the same pid.
 			# Every one of these needs the presence guard the `tmux` field
 			# below already had. `${line#*"key":"}` returns the string UNCHANGED
 			# when the key is absent, and `%%"*` then cuts it back to a lone
