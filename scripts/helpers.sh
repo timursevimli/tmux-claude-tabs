@@ -59,11 +59,9 @@ priv_mkdir() { # priv_mkdir <dir>
 # and that file then badged a pane for a session that no longer exists.
 #
 # The session file carries startedAt as an epoch — no timezone to get wrong,
-# unlike its procStart, which is a local-looking string written in UTC. Its
-# distance from the process's real start (now minus ps etime) was 0-5 seconds
-# across every live session on a machine with days of uptime, so a couple of
-# minutes of tolerance separates "the same process" from "a recycled number"
-# without being brittle.
+# unlike its procStart, which is a local-looking string written in UTC. A
+# process that started more than a couple of minutes after the record did is
+# a recycled number, not the same process.
 proc_start_table() { # -> "<pid>=<epoch> <pid>=<epoch> ..."
 	local now
 	now="$(date +%s)"
@@ -85,8 +83,9 @@ same_process() { # same_process <table> <pid> <startedAt-epoch-seconds>
 	[ "$entry" != "$1" ] || return 0               # pid not in the table
 	started="${entry%% *}"
 	case "$started" in '' | *[!0-9]*) return 0 ;; esac
+	# One-sided: a recycled pid always started AFTER the stale record. Claude Code
+	# restarting itself in place keeps its pid and writes a newer startedAt.
 	delta=$((started - $3))
-	[ "$delta" -lt 0 ] && delta=$((-delta))
 	[ "$delta" -le 120 ]
 }
 
