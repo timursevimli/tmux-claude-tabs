@@ -2327,6 +2327,21 @@ OPENCODE_CONFIG_DIR="$OCC" "$REPO/hooks/install.sh" --uninstall --dry-run --quie
 ck "--uninstall --dry-run keeps the link" "$([ -L "$OCL" ] && echo kept)" "kept"
 rm -f "$OCL"; mkdir "$OCL"; rc=0; OPENCODE_CONFIG_DIR="$OCC" "$REPO/hooks/install.sh" --opencode --quiet 2>/dev/null || rc=$?
 ck "--opencode refuses to replace what is not ours" "$rc/$([ -d "$OCL" ] && echo kept)" "1/kept"
+# auto-hooks links it on load: only where OpenCode is used, and only once —
+# OpenCode reloads a link that changes, and its badge blinks.
+OCC="$CXD/oca"; OCL="$OCC/plugins/tmux-claude-tabs"
+tmux set -g @claude-tabs-sync-on-load off; tmux set -g @claude-tabs-auto-hooks on
+ocload() { OPENCODE_CONFIG_DIR="$OCC" "$REPO/claude-tabs.tmux" >/dev/null 2>&1; }
+ocload; ck "auto-hooks: no OpenCode here, nothing made for it" "$([ -e "$OCC" ] && echo made || echo none)" "none"
+mkdir "$OCC"; tmux set -g @claude-tabs-auto-hooks off
+ocload; ck "auto-hooks off: OpenCode is left alone" "$([ -L "$OCL" ] && echo linked || echo none)" "none"
+tmux set -g @claude-tabs-auto-hooks on
+ocload; ck "auto-hooks links the OpenCode plugin" "$(readlink "$OCL")" "$(cd "$REPO" && pwd)/opencode"
+touch -t 200001010000 "$OCC/plugins"; ocload   # a new link would make its directory new
+ck "auto-hooks: the next load leaves the link as it is" "$(find "$OCC/plugins" -maxdepth 0 -mtime +1000)" "$OCC/plugins"
+rm -f "$OCL"; mkdir "$OCL"; tmux set -gu @claude_tabs_notice; ocload
+ck "auto-hooks reports a link it could not make" "$(ntc 'OpenCode plugin NOT linked')" "OpenCode plugin NOT linked"
+tmux set -gu @claude-tabs-auto-hooks; tmux set -gu @claude-tabs-sync-on-load
 tmux set -gu @claude_tabs_hooks_at
 
 

@@ -79,6 +79,11 @@ if [ "$mode" = opencode ]; then
 	if [ -e "$oc_link" ] || [ -L "$oc_link" ]; then
 		oc_ours || die "$oc_link exists and is not ours — move it away first"
 	fi
+	# Left alone when right: OpenCode reloads a plugin whose link changes.
+	if [ "$(readlink "$oc_link")" = "$repo/opencode" ]; then
+		say "OpenCode plugin already linked: $oc_link"
+		exit 0
+	fi
 	if [ "$dry" -eq 1 ]; then
 		say "would link $oc_link -> $repo/opencode"
 		exit 0

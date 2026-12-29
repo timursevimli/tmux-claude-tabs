@@ -23,8 +23,9 @@
 #                                       (default: 24)
 #   @claude-tabs-click-menu     on|off  middle-click / double-click a tab for a
 #                                       menu with its state (default: on)
-#   @claude-tabs-auto-hooks     on|off  wire the Claude Code hooks on tmux start
-#                                       if they are missing (default: off; the
+#   @claude-tabs-auto-hooks     on|off  wire the Claude Code hooks, and link the
+#                                       OpenCode plugin, on tmux start if they
+#                                       are missing (default: off; the
 #                                       README's one-step install turns it on —
 #                                       the alternative is running ./hooks/install.sh
 #                                       by hand)
@@ -632,6 +633,12 @@ if [ "$(opt @claude-tabs-auto-hooks off)" = on ]; then
 		tmux set -g @claude_tabs_notice \
 			"⚠ tmux-claude-tabs: hooks NOT installed — ${err%%$'\n'*}" 2>/dev/null
 		tmux display-message "tmux-claude-tabs: hooks not installed — ${err%%$'\n'*}" 2>/dev/null
+	fi
+	# OpenCode's half too, once OpenCode has been run here.
+	if [ -d "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" ] &&
+		! err="$("$repo/hooks/install.sh" --opencode --quiet 2>&1)"; then
+		tmux set -g @claude_tabs_notice \
+			"⚠ tmux-claude-tabs: OpenCode plugin NOT linked — ${err%%$'\n'*}" 2>/dev/null
 	fi
 fi
 

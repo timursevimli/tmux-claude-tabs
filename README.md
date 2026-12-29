@@ -176,7 +176,8 @@ sets by itself, so leave `activity` and `thread-name` in its `terminal_title`
 and `animations` on (all defaults). Codex has hooks of its own, but they run in
 a background process shared by every Codex, which reports the wrong pane.
 
-**OpenCode** (v2) needs its half of the plugin, once:
+**OpenCode** (v2) needs its half of the plugin. With `@claude-tabs-auto-hooks`
+on, tmux links it at the next start after OpenCode's first run. Otherwise, once:
 
 ```sh
 ~/.tmux/plugins/tmux-claude-tabs/hooks/install.sh --opencode     # TPM
@@ -212,7 +213,7 @@ set -g @claude-tabs-click-menu     'on'      # middle/double-click state menu
 set -g @claude-tabs-current-label  'on'      # "· Bash" next to the current window's badge
 set -g @claude-tabs-window-name    '24'      # name Claude windows after the session (rusolv-28), cut to this many cells;
                                              # 'off' leaves automatic-rename-format alone
-set -g @claude-tabs-auto-hooks     'off'     # wire the Claude Code hooks on tmux start
+set -g @claude-tabs-auto-hooks     'off'     # wire the Claude Code hooks and OpenCode plugin on tmux start
 set -g @claude-tabs-notify         'on'
 set -g @claude-tabs-notify-states  'wait plan done error'
 set -g @claude-tabs-notify-style   'status'  # 'status' segment | 'message' | 'off'
@@ -290,7 +291,7 @@ is the whole uninstall.
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
 | the tmux server                    | badge segments in both window-status formats, a wrapper around `automatic-rename-format` (yours is kept and restored on uninstall), a notice segment in `status-right` (whose length it raises to 140 and restores on uninstall), nine hooks (self-heal, pane exit, pane move), the key bindings, one poller process | `claude-tabs.tmux uninstall` |
 | `~/.local/share/tmux-claude-tabs/` | ended-session records (with the session's name), one small file per running Codex or OpenCode, the current turn markers, one menu-row file per attached client, a sync lock; the trace log if you turn it on. Created mode 700 — it lists your project paths                                                                                                            | `rm -r`                      |
-| `~/.config/opencode/plugins/`      | **only with `hooks/install.sh --opencode`:** a symlink to this plugin's `opencode/`                                                                                     | `hooks/install.sh --uninstall`     |
+| `~/.config/opencode/plugins/`      | **only with `auto-hooks` / `hooks/install.sh --opencode`:** a symlink to this plugin's `opencode/`                                                                                     | `hooks/install.sh --uninstall`     |
 | `~/.claude/settings.json`          | **only with `auto-hooks` / `hooks/install.sh`:** the 13 hook entries                                                                                                    | `hooks/install.sh --uninstall`     |
 
 **Trust boundary.** Everything this plugin reads — `~/.claude/sessions/`, its
