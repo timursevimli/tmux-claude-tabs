@@ -12,7 +12,7 @@
 #                                       (the hookless path; `poll once` for
 #                                       a single diagnostic tick)
 #   navigator.sh jump <client> <pane>   focus a live Claude's pane
-#   navigator.sh resume <client> <sid> <cwd>   new window, claude --resume
+#   navigator.sh resume <client> <sid> <cwd> [agent]   new window, resumed there
 #   navigator.sh new <client> <cwd>     new window, fresh claude
 #   navigator.sh newdir <client> <cwd>  directory picker, then `new` (alt-n)
 #   navigator.sh dispose <kind> <id> <aux>     kill a live one / forget history
@@ -60,12 +60,12 @@ supervisor_usable() {
 	# back to the 350ms-4.3s CLI and the cheap-source assumption is wrong.
 	# Test what actually matters — does any supervisor file name a pane that
 	# exists here — for one tmux round-trip.
-	local dir
-	dir="$(supervisor_dir)"
-	ls "$dir"/*.json >/dev/null 2>&1 || return 1
+	local dir ext
+	dir="$(supervisor_dir)"; ext="$(agent_dir)"
+	ls "$dir"/*.json >/dev/null 2>&1 || ls "$ext"/*.json >/dev/null 2>&1 || return 1
 	{
 		tmux list-panes -a -F 'P #{pane_id}' 2>/dev/null
-		for f in "$dir"/*.json; do
+		for f in "$dir"/*.json "$ext"/*.json; do
 			[ -f "$f" ] || continue
 			line="$(<"$f")" 2>/dev/null || continue
 			case "$line" in *'"tmux":"'*) ;; *) continue ;; esac
@@ -308,7 +308,7 @@ open)
 		args+=("" "$((total - max)) more — install fzf for the full list" "" "")
 	fi
 	args+=("" "New Claude here" N "run-shell -b \"$me_q menuact new ${menu_key:-none}\"")
-	tmux display-menu ${client:+-c "$client"} -T '#[align=centre]Claude sessions' \
+	tmux display-menu ${client:+-c "$client"} -T '#[align=centre]Sessions' \
 		-x C -y C "${args[@]}"
 	;;
 
@@ -327,7 +327,7 @@ menuact)
 	IFS="$T" read -r _rank kind id aux cwd _badge where _rest <<<"$row"
 	case "$kind" in
 	live) exec "$me" jump "$client" "$id" ;;
-	hist) exec "$me" resume "$client" "$id" "$cwd" ;;
+	hist) exec "$me" resume "$client" "$id" "$cwd" "${row##*"$T"}" ;;
 	lost) lost_note "$client" "$aux" "$where" ;;
 	esac
 	;;
@@ -498,7 +498,7 @@ sweep)
 	# of leftovers: a window badge whose owning pane is gone, and a pane badge
 	# whose Claude is gone while the pane (a shell) lives on. #{@x} in a
 	# format falls back pane→window, so the check MUST use show -pqv.
-	sup="$(supervisor_dir)"
+	sup="$(supervisor_dir)"; ext="$(agent_dir)"
 	# Body in a function: bash 3.2 mis-parses a `case` inside $( ), taking
 	# the `)` of a case pattern as the end of the substitution. Stock macOS
 	# ships 3.2, where this made sweep a no-op that also aborted.
@@ -523,7 +523,7 @@ sweep)
 	_live_panes() {
 		local lp pn sess_here
 		unmapped=0
-		for f in "$sup"/*.json; do
+		for f in "$sup"/*.json "$ext"/*.json; do
 			[ -f "$f" ] || continue
 			line="$(<"$f")" 2>/dev/null || continue
 			# Same liveness rule as agents.sh: a lingering file for a dead pid
@@ -564,13 +564,13 @@ sweep)
 	# and the identity check would pay for two `ps` calls instead of one. Built
 	# only when there is a record to check at all — a pane dying on a server
 	# with no Claude on it must stay free.
-	for f in "$sup"/*.json; do
+	for f in "$sup"/*.json "$ext"/*.json; do
 		[ -f "$f" ] && { _ct_proc_starts=" $(proc_start_table) "; break; }
 	done
 	live_panes=" $(_live_panes) "
 	# A subshell cannot hand a variable back, so ask the same question again
 	# here: is there a live session this rule could not place?
-	for f in "$sup"/*.json; do
+	for f in "$sup"/*.json "$ext"/*.json; do
 		[ -f "$f" ] || continue
 		line="$(<"$f")" 2>/dev/null || continue
 		lp="${f##*/}"; lp="${lp%.json}"
@@ -880,7 +880,7 @@ sync)
 		fi
 		rename_windows "$pane"
 	done
-	printf '%s\n' "$rows" | while IFS="$T" read -r _rank kind pane _pid _cwd _badge _where _dir state src emoji colour agent_status sup_age _sname; do
+	printf '%s\n' "$rows" | while IFS="$T" read -r _rank kind pane _pid _cwd _badge _where _dir state src emoji colour agent_status sup_age _sname agent; do
 		[ "$kind" = live ] || continue
 		[ -n "$pane" ] && [ -n "$state" ] || continue
 		# What the pane's own badge said when the snapshot was taken, compared
@@ -889,13 +889,17 @@ sync)
 		# comparing against the supervisor's verdict would skip every seeding
 		# write, which is most of what a first sync does.
 		if [ "$src" = f ]; then was=""; else was="$state"; fi
+		# Claude's hooks being alive says nothing about a Codex or OpenCode pane:
+		# only the poller ever paints those.
+		owned="$poll_owned"
+		[ "$agent" = claude ] || owned=1
 		if [ "$src" != f ]; then
 			# Hook-owned badge: only overrule one the supervisor contradicts.
 			at="$(tmux show -pqv -t "$pane" @claude_tabs_at 2>/dev/null)"
 			[ -n "$at" ] || at=0
 			seen="$(tmux show -pqv -t "$pane" @claude_tabs_seen 2>/dev/null)"
 			case "$seen" in '' | *[!0-9]*) seen=0 ;; esac
-			if [ "$poll_owned" = 1 ]; then
+			if [ "$owned" = 1 ]; then
 				# NO freshness gate here, deliberately. That rule compares the
 				# supervisor's statusUpdatedAt against @claude_tabs_seen, and
 				# it only makes sense when a HOOK wrote that stamp — then it
@@ -1062,7 +1066,7 @@ sync)
 		# stay hook-only. Hook-mode rescues remain silent: poll_owned is 0
 		# whenever a hook has spoken in the last 10 minutes, and a rescue is a
 		# correction, not news.
-		if [ "$poll_owned" = 1 ] && [ "$was" != "$state" ]; then
+		if [ "$owned" = 1 ] && [ "$was" != "$state" ]; then
 			n_on="$(get_tmux_option @claude-tabs-notify on)"
 			n_states="$(get_tmux_option @claude-tabs-notify-states 'wait plan done error')"
 			n_style="$(get_tmux_option @claude-tabs-notify-style status)"
@@ -1095,8 +1099,9 @@ sync)
 		# Painting the hourglass without arming a watcher is what left a tab
 		# saying "still working" overnight: the hook's paths arm one, this one
 		# did not, and nothing else can lower it. The session file is named
-		# after the pid, so no lookup is needed.
-		if [ "$state" = bg ] && [ -n "${_pid:-}" ]; then
+		# after the pid, so no lookup is needed. Not for the other agents: what
+		# painted theirs is the poller, which keeps following it.
+		if [ "$state" = bg ] && [ -n "${_pid:-}" ] && [ "$agent" = claude ]; then
 			sup_fmt="$(supervisor_dir)"; sup_fmt="${sup_fmt//"#"/"##"}"
 			wtok="$$-$now-$RANDOM"
 			tmux set -p -t "$pane" @claude_tabs_watch "$wtok" 2>/dev/null
@@ -1146,7 +1151,7 @@ poll)
 	# poller takes over (the token changed) — a reload never stacks two.
 	tok="${1:-}"
 	[ -n "$tok" ] || exit 0
-	sup="$(supervisor_dir)"
+	sup="$(supervisor_dir)"; ext="$(agent_dir)"
 	# Bodies in functions: bash 3.2 mis-parses a `case` inside $( ) — the
 	# same trap agents.sh and sweep already stepped around.
 	poll_nl='
@@ -1188,7 +1193,7 @@ poll)
 		# ended sessions, and treating them as such filed live ones into the
 		# resume history and wiped their badges.
 		snap_unparsed=""
-		for f in "$sup"/*.json; do
+		for f in "$sup"/*.json "$ext"/*.json; do
 			[ -f "$f" ] || continue
 			# Builtin read, not $(<f): the substitution forks a subshell per
 			# file, which at nine sessions was most of a quiet tick's cost.
@@ -1232,6 +1237,8 @@ poll)
 			*) same_pid_ok "$pid" "$line" || continue ;;
 			esac
 			case "$line" in
+			*'"agent":"codex"'*) kind=c ;;
+			*'"agent":"opencode"'*) kind=o ;;
 			*'"kind":"interactive"'*) kind=i ;;
 			*'"kind":"bg"'*) kind=b ;;
 			# Same carry as the empty read above: half a record is a torn
@@ -1259,23 +1266,41 @@ poll)
 		# could see — no hooks installed, or a SIGKILL. Record it so the
 		# navigator's resume list works in poll mode. The hook's own record
 		# wins when both exist: it knows the reason and the transcript.
-		local spool pid kind status sid cwd tmuxf mc tp pane here o limit n f
+		local spool pid kind status sid id cwd tmuxf nm agent mc tp pane here o limit n f
 		spool="$(history_spool)"
-		printf '%s\n' "$1" | while IFS='|' read -r pid kind status sid cwd tmuxf _nm; do
-			[ "$kind" = i ] && [ -n "$sid" ] || continue
-			case "$2" in *"|$sid|"*) continue ;; esac   # alive (a resume keeps the sid)
+		printf '%s\n' "$1" | while IFS='|' read -r pid kind status sid cwd tmuxf nm; do
+			case "$kind" in
+			i) agent=claude; [ -n "$sid" ] || continue ;;
+			c) agent=codex ;;
+			o) agent=opencode ;;
+			*) continue ;;
+			esac
+			if [ "$kind" = i ]; then
+				case "$2" in *"|$sid|"*) continue ;; esac   # alive (a resume keeps the sid)
+			else
+				# Codex names its thread only on the way out, and OpenCode switches
+				# between sessions while it runs: both live as long as the pid.
+				case "$poll_nl$2" in *"$poll_nl$pid|"*) continue ;; esac
+				if [ "$kind" = c ]; then
+					id="$(codex_ended_id "%${tmuxf##*%}" "$nm" "$cwd")"
+					sid="${id:-$sid}"
+				fi
+			fi
 			# Its record failed to parse this tick rather than going away.
 			case " $3 " in *" $pid "*) continue ;; esac
-			if [ ! -f "$spool/${sid//\//_}" ]; then
+			# Only a Claude can have a better record there already, its hook's.
+			if [ -n "$sid" ] && { [ "$kind" != i ] || [ ! -f "$spool/${sid//\//_}" ]; }; then
 				priv_mkdir "$spool"
 				# Best-effort transcript path from the standard projects
 				# layout; "-" when the guess misses, and the preview degrades
 				# gracefully.
 				mc="${cwd//\//-}"; mc="${mc//./-}"
 				tp="$HOME/.claude/projects/$mc/$sid.jsonl"
+				[ "$kind" = c ] && tp="$(codex_transcript "$sid")"
 				[ -f "$tp" ] || tp="-"
-				printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$sid" "$cwd" ended "$tp" \
-					"$(transcript_title "$tp")" >"$spool/${sid//\//_}" 2>/dev/null
+				[ "$kind" = i ] && nm="$(transcript_title "$tp")"
+				printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$sid" "$cwd" ended "$tp" \
+					"$nm" "$agent" >"$spool/${sid//\//_}" 2>/dev/null
 			fi
 			# Clear the pane the record named. Sweep handles this too, but it
 			# deliberately refuses to act when NO live session remains — the
@@ -1310,6 +1335,7 @@ poll)
 		prevf="${2:-}"
 		last=""
 		[ -n "$prevf" ] && [ -f "$prevf" ] && last="$(<"$prevf")"
+		codex_scan "$(tmux list-panes -a -f "$CODEX_FILTER" -F "$CODEX_FMT" 2>/dev/null)"
 		_poll_snap; snap="${snap_out%$'\n'}"
 		syncrc=0
 		if [ "$snap" != "$last" ]; then
@@ -1325,10 +1351,14 @@ poll)
 	first=1
 	while :; do
 		# One round-trip answers everything a tick asks tmux: is the server
-		# alive, is this poller still the anointed one, and both intervals.
+		# alive, is this poller still the anointed one, both intervals, and —
+		# one line per pane after that — what every Codex title says.
 		# Splitting these into `show` calls doubled the cost of a quiet tick.
-		info="$(tmux display -p "#{@claude_tabs_poll_token}$T#{@claude-tabs-poll-every}$T#{@claude-tabs-poll-idle-every}" 2>/dev/null)" || info=""
+		info="$(tmux display -p "#{@claude_tabs_poll_token}$T#{@claude-tabs-poll-every}$T#{@claude-tabs-poll-idle-every}" \; \
+			list-panes -a -f "$CODEX_FILTER" -F "$CODEX_FMT" 2>/dev/null)" || info=""
+		codex_panes=""
 		if [ -n "$info" ]; then
+			case "$info" in *"$poll_nl"*) codex_panes="${info#*"$poll_nl"}"; info="${info%%"$poll_nl"*}" ;; esac
 			cur_tok="${info%%"$T"*}"
 			rest="${info#*"$T"}"
 			ev_fast="${rest%%"$T"*}"
@@ -1342,6 +1372,7 @@ poll)
 			ev_idle=""
 		fi
 		[ "$cur_tok" = "$tok" ] || exit 0
+		codex_scan "$codex_panes"
 		_poll_snap; snap="${snap_out%$'\n'}"
 		if [ "$snap" != "$last" ]; then
 			[ -n "$last" ] && _poll_ended "$last" "$snap" "$snap_unparsed"
@@ -1396,7 +1427,8 @@ pick)
 	# Gated on fzf 0.42+ (--track); older fzf keeps the ctrl-r behaviour.
 	#
 	# The interval's floor is the fetch itself, not taste: a row pass measured
-	# 0.18-1.05s on a loaded machine, and on the legacy path every reload is a
+	# 0.18-1.05s on a loaded machine (0.3s on a quiet one, a quarter of a core
+	# at one second apart), and on the legacy path every reload is a
 	# 350ms-4.3s `claude agents --json`. reload-sync serialises (the next
 	# fetch starts only after the last one landed), so a short interval can
 	# never stack — it just raises the duty cycle while the popup is open.
@@ -1404,7 +1436,7 @@ pick)
 	[ "$refresh" = off ] && refresh=0
 	case "$refresh" in
 	'')
-		if supervisor_usable; then refresh=2; else refresh=5; fi
+		if supervisor_usable; then refresh=1; else refresh=5; fi
 		;;
 	*[!0-9]*) refresh=2 ;;
 	esac
@@ -1438,7 +1470,7 @@ pick)
 	sel="$(printf '%s\n' "$rows" | fzf --ansi --delimiter="$T" --with-nth=6,7,8 \
 		--tabstop=1 --reverse --cycle --no-multi \
 		--header="$hdr" \
-		--preview="$(printf '%q' "$DIR/preview.sh") {2} {3} {4}" \
+		--preview="$(printf '%q' "$DIR/preview.sh") {2} {3} {4} {16}" \
 		--preview-window='up,65%,follow' \
 		--bind="ctrl-r:reload($(printf '%q' "$me") rows)" \
 		--bind="ctrl-x:execute-silent($(printf '%q' "$me") dispose {2} {3} {4})+reload(sleep 0.3; $(printf '%q' "$me") rows)" \
@@ -1449,7 +1481,7 @@ pick)
 	IFS="$T" read -r _rank kind id aux cwd _badge where _rest <<<"$sel"
 	case "$kind" in
 	live) exec "$me" jump "$client" "$id" ;;
-	hist) exec "$me" resume "$client" "$id" "$cwd" ;;
+	hist) exec "$me" resume "$client" "$id" "$cwd" "${sel##*"$T"}" ;;
 	lost) lost_note "$client" "$aux" "$where" ;;
 	esac
 	;;
@@ -1578,8 +1610,12 @@ resume)
 		exit 0
 		;;
 	esac
-	ccmd="$(get_tmux_option @claude-tabs-command claude)"
-	spawn "$client" "$cwd" "$ccmd --resume '$sid'"
+	case "${4:-}" in
+	codex) run="codex resume" ;;
+	opencode) run="opencode --session" ;;
+	*) run="$(get_tmux_option @claude-tabs-command claude) --resume" ;;
+	esac
+	spawn "$client" "$cwd" "$run '$sid'"
 	;;
 
 new)
@@ -1657,6 +1693,7 @@ dispose)
 		# required, and their absence made ctrl-x a silent no-op.
 		alive=no
 		sup_f="$(supervisor_dir)/$aux.json"
+		[ -f "$sup_f" ] || sup_f="$(agent_dir)/$aux.json"
 		if [ -f "$sup_f" ]; then
 			# The file alone proves nothing: a SIGKILLed Claude leaves one
 			# behind, and after the pid is recycled this check passed for a

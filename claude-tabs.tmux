@@ -426,7 +426,7 @@ case "$name_w" in
 	# window name ("MEMORY_md"). A literal colon cannot be written inside a
 	# modifier, hence [[.colon.]]. The cut keeps N cells, then adds the "…".
 	g='(✳|✢|✶|✻|✽|·|⠂|⠐)'
-	tmux setw -g automatic-rename-format "#{?#{&&:#{m/r:^([0-9]+[._][0-9]+[._][0-9]+|claude)\$,#{pane_current_command}},#{||:#{@claude_tabs_sname},#{m/r:^$g ,#{pane_title}}}},#{=/$name_w/…:#{s/[[.colon.]]/꞉/:#{s/[.]/․/:#{s/[#]/_/:#{?@claude_tabs_sname,#{@claude_tabs_sname},#{s/^$g //:pane_title}}}}}},#{E:@claude_tabs_saved_arf}}"
+	tmux setw -g automatic-rename-format "#{?#{&&:#{m/r:^([0-9]+[._][0-9]+[._][0-9]+|claude|codex|opencode([._]exe)?|node)\$,#{pane_current_command}},#{||:#{@claude_tabs_sname},#{m/r:^$g ,#{pane_title}}}},#{=/$name_w/…:#{s/[[.colon.]]/꞉/:#{s/[.]/․/:#{s/[#]/_/:#{?@claude_tabs_sname,#{@claude_tabs_sname},#{s/^$g //:pane_title}}}}}},#{E:@claude_tabs_saved_arf}}"
 	;;
 esac
 rename_windows

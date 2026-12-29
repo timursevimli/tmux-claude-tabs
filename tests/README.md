@@ -2,7 +2,9 @@
 
 `contract.sh` checks the REAL `~/.claude/sessions` files on this machine
 against the fast path's format assumptions — run it after a Claude Code
-update. The plugin also self-detects drift at runtime (falls back to the
+update. It also checks that the installed Codex still has the strings its
+badges are read from, and that every open OpenCode publishes its record — run
+it after their updates too. The plugin also self-detects drift at runtime (falls back to the
 documented `claude agents --json` and shows a one-line notice, once a day).
 
 `regression.sh` is a self-contained regression (it prints its own pass/fail/
@@ -10,7 +12,9 @@ skip counts; a skipped check is counted as neither) over the hook state
 machine, notifications, spool history, the session-file fast path, background
 tasks resolved through the process tree, the watcher, the poller (seed,
 transitions, quiet ticks, the hooks-fresh discriminator, death-to-history,
-daemon token lifecycle), window aggregation,
+daemon token lifecycle), Codex and OpenCode (stand-in processes and records; the
+OpenCode plugin itself runs under node, skipped without it), the poll daemon
+following a Codex, window aggregation,
 sweep, navigator sort order, the jump key's walk, badge injection, key
 (un)binding, the tmux-side uninstall, hook surgery, migration and hooks/install.sh.
 On a machine whose /bin/bash is 3.2 it also parses every script and runs the

@@ -3,7 +3,7 @@
 # session's transcript.
 #   preview.sh live <pane_id> <pid>
 #   preview.sh lost <session_id> <pid>
-#   preview.sh hist <session_id> <transcript_path>
+#   preview.sh hist <session_id> <transcript_path> [agent]
 set -uo pipefail
 
 kind="${1:-}"
@@ -25,6 +25,7 @@ lost)
 	echo "tmux server — another tmux server, a plain or IDE terminal, or a"
 	echo "session detached from the pane it started in."
 	sup="${CLAUDE_TABS_SUPERVISOR_DIR:-$HOME/.claude/sessions}/$aux.json"
+	[ -r "$sup" ] || sup="${XDG_DATA_HOME:-$HOME/.local/share}/tmux-claude-tabs/agents/$aux.json"
 	if [ -r "$sup" ]; then
 		rec="$(cat "$sup" 2>/dev/null)"
 		echo
@@ -54,18 +55,29 @@ lost)
 	;;
 hist)
 	printf '\033[90msession %s\033[0m\n\n' "$id"
+	case "${4:-}" in
+	opencode)
+		echo "OpenCode keeps this session in its own database, so there is no"
+		echo "transcript to show. Enter resumes it:"
+		echo "  opencode --session $id"
+		exit 0
+		;;
+	codex) resume="codex resume" ;;
+	*) resume="claude --resume" ;;
+	esac
 	if [ ! -f "$aux" ]; then
 		echo "(transcript no longer on disk)"
-		echo "resume will still work if Claude keeps the session elsewhere:"
-		echo "  claude --resume $id"
+		echo "resume will still work if the session is kept elsewhere:"
+		echo "  $resume $id"
 		exit 0
 	fi
 	if command -v jq >/dev/null 2>&1; then
 		# Last few assistant replies, newest at the bottom — enough to remember
 		# what this session was about.
 		out="$(tail -n 300 "$aux" 2>/dev/null |
-			jq -rj 'select(.type == "assistant") | .message.content[]? |
-				select(.type == "text") | .text + "\n\n---\n\n"' 2>/dev/null |
+			jq -rj '(select(.type == "assistant") | .message.content[]? | select(.type == "text")),
+				(select(.type == "response_item") | .payload | select(.type == "message" and .role == "assistant") |
+					.content[]? | select(.type == "output_text")) | .text + "\n\n---\n\n"' 2>/dev/null |
 			tail -c 20000)"
 		if [ -n "$out" ]; then
 			printf '%s\n' "$out"

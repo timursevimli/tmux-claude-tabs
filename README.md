@@ -1,13 +1,14 @@
 # tmux-claude-tabs
 
 Shows what every Claude Code session is doing, in the tmux window it runs in.
+[Codex and OpenCode](#codex-and-opencode) sessions too.
 
 Claude stays in your own windows and panes — no dedicated sessions, no popup to
 open — and the state lives on the tab bar, always visible.
 
 ![the navigator](docs/navigator.png)
 
-`prefix N` puts every Claude on the server in one popup — what needs you at the
+`prefix N` puts every session on the server in one popup — what needs you at the
 top, its own screen previewed live above, ended sessions ready to resume.
 
 And on the tab bar, all the time, without opening anything:
@@ -25,7 +26,7 @@ running. Window 1 is the one you are in, and it is running `Bash`.
 - **Badges** in each window's own block — spliced into whatever
   `window-status-format` your theme produced, so your status line is left
   alone and themes keep working.
-- **A navigator** (`prefix N`): every Claude on the server in one popup — live
+- **A navigator** (`prefix N`): every session on the server in one popup — live
   ones with state and a screen preview, ended ones ready to resume.
 - **Notifications** when a session you are not looking at finishes, errors out
   or starts waiting for you. `prefix J` steps through whatever needs you.
@@ -103,10 +104,11 @@ idle. ⏳ is not ✅: the session is busy on its own behalf, not waiting for you
 
 ## The navigator
 
-`prefix N` lists every Claude on the server: what needs you first, then what is
-running, then finished, idle and ended. Each row shows the session's short name
-(the one on its tab) and what it is about after its directory, both searchable. The list and the preview both refresh
-while it is open.
+`prefix N` lists every session on the server: what needs you first, then what is
+running, then finished, idle and ended. Each row says which agent it is (`claude`,
+`codex`, `opencode`) and its directory, then the session's short name (the one
+on its tab) and what it is about — all searchable. The list and the preview
+both refresh while it is open.
 
 The preview is a live capture of the selected session's screen; for an ended
 session, the last replies from its transcript.
@@ -163,6 +165,41 @@ set -g @plugin 'timursevimli/tmux-claude-tabs'
 Prefer to edit the file yourself? `hooks/install.sh --print` prints the JSON;
 `hooks/install.sh --dry-run` shows the diff; `hooks/install.sh` applies it once, by hand.
 
+## Codex and OpenCode
+
+Both get the same badges, tab names, notifications, `prefix J` and navigator
+rows as Claude — live and ended, with `enter` running `codex resume` or
+`opencode --session`.
+
+**Codex** needs nothing installed. Its state is read from the pane title Codex
+sets by itself, so leave `activity` and `thread-name` in its `terminal_title`
+and `animations` on (all defaults). Codex has hooks of its own, but they run in
+a background process shared by every Codex, which reports the wrong pane.
+
+**OpenCode** (v2) needs its half of the plugin, once:
+
+```sh
+~/.tmux/plugins/tmux-claude-tabs/hooks/install.sh --opencode     # TPM
+~/.config/tmux/tmux-claude-tabs/hooks/install.sh --opencode    # manual clone
+```
+
+That is one symlink in `~/.config/opencode/plugins/`; no config file is edited.
+Its badges are instant. With several session tabs open in one OpenCode, the
+badge is the most urgent of them.
+
+What differs from Claude:
+
+- States are 💤 🔧 🔴 ✅, plus ⏳ for OpenCode's background jobs — no tool names.
+- Codex badges follow the poller (2 s, up to 10 s from idle) even with Claude's
+  hooks on, and need `@claude-tabs-poll` left on.
+- Codex prints its session id only on `/quit`. One that was killed is looked up
+  by name and directory in Codex's own index; if it never got a name, it is not
+  listed as ended (`codex resume` still finds it).
+- An ended OpenCode session has no transcript preview.
+- `ctrl-n` / `alt-n` still start `@claude-tabs-command`.
+- A Codex started from inside a script (`sh -c 'codex; …'`) is not seen: tmux
+  reports the shell as the pane's command.
+
 ## Options
 
 Defaults shown. Set them before the plugin line.
@@ -198,7 +235,7 @@ set -g @claude-tabs-history-limit  '200'     # ended sessions kept on disk
 set -g @claude-tabs-poll            'on'   # the poller; 'off' leaves everything to hooks
 set -g @claude-tabs-poll-every      '2'    # seconds between polls while something runs
 set -g @claude-tabs-poll-idle-every '10'   # …when everything is idle
-set -g @claude-tabs-popup-refresh   ''     # navigator refresh seconds (auto: 2, or 5
+set -g @claude-tabs-popup-refresh   ''     # navigator refresh seconds (auto: 1, or 5
                                            # without session files; 0 = manual ctrl-r)
 set -g @claude-tabs-sync-on-load    'on'   # seed badges when the plugin loads
 set -g @claude-tabs-self-heal       'on'   # reconcile on window switch / attach
@@ -239,7 +276,8 @@ value so tmux stores a literal `$` (in a single-quoted value, a bare
 ~/.config/tmux/tmux-claude-tabs/hooks/install.sh --uninstall    # manual clone
 ```
 
-From any shell. It removes the hook entries from `settings.json` (if any) **and**
+From any shell. It removes the hook entries from `settings.json` (if any), the
+OpenCode link (if any) **and**
 clears the spliced formats, key bindings, hooks and options from the running
 server — the one you are in, or the default server when run from a plain
 terminal. Then drop the `@plugin` line. A server on another socket needs
@@ -251,7 +289,8 @@ is the whole uninstall.
 | Where                              | What                                                                                                                                                              | Removed by                   |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
 | the tmux server                    | badge segments in both window-status formats, a wrapper around `automatic-rename-format` (yours is kept and restored on uninstall), a notice segment in `status-right` (whose length it raises to 140 and restores on uninstall), nine hooks (self-heal, pane exit, pane move), the key bindings, one poller process | `claude-tabs.tmux uninstall` |
-| `~/.local/share/tmux-claude-tabs/` | ended-session records (with the session's name), the current turn markers, one menu-row file per attached client, a sync lock; the trace log if you turn it on. Created mode 700 — it lists your project paths                                                                                                            | `rm -r`                      |
+| `~/.local/share/tmux-claude-tabs/` | ended-session records (with the session's name), one small file per running Codex or OpenCode, the current turn markers, one menu-row file per attached client, a sync lock; the trace log if you turn it on. Created mode 700 — it lists your project paths                                                                                                            | `rm -r`                      |
+| `~/.config/opencode/plugins/`      | **only with `hooks/install.sh --opencode`:** a symlink to this plugin's `opencode/`                                                                                     | `hooks/install.sh --uninstall`     |
 | `~/.claude/settings.json`          | **only with `auto-hooks` / `hooks/install.sh`:** the 13 hook entries                                                                                                    | `hooks/install.sh --uninstall`     |
 
 **Trust boundary.** Everything this plugin reads — `~/.claude/sessions/`, its
@@ -282,6 +321,7 @@ own kill switch for every hook at once.
 | No badge at all         | Reload your config (TPM does not load a new plugin). Is the `@plugin` line **after** your theme? Does `~/.claude/sessions/` exist? With `auto-hooks`: is `jq` installed — the status line says so if not. |
 | A badge will not settle | `scripts/navigator.sh sync force`                                                                                                                                                                         |
 | One tab is wrong        | `prefix M-c`, or "Clear badge" in the click menu                                                                                                                                                          |
+| Codex or OpenCode badges went wrong after its update | `tests/contract.sh` says whether the format they are read from has changed |
 | Need to see what fired  | `scripts/navigator.sh trace on`, then `trace show`, then `trace off`                                                                                                                                      |
 
 ## How it works
@@ -295,6 +335,9 @@ own kill switch for every hook at once.
   window with several Claudes shows the most urgent. Hooks stamp a "hooks are
   alive" marker; while it is fresh the poller defers to them, and older
   evidence never overrules newer.
+- Codex and OpenCode publish no such file, so the plugin keeps one for each in
+  the same shape — written by the poller from Codex's pane title, and by a small
+  plugin inside OpenCode's TUI — and reads it like Claude's.
 - The badge is spliced into your theme's `window-status-format`, anchored on
   `#W`/`#T` (prepended when a theme has neither). Re-running strips the old
   segment first, so reloads never stack.

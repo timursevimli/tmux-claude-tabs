@@ -6,9 +6,10 @@
 #   hist  a session that ended (SessionEnd hook) and can be resumed
 #
 # Row: rank \t kind \t id \t aux \t cwd \t badge \t where \t dir \
-#      \t state \t src \t emoji \t colour \t agent_status \t status_at \t sname
-#   dir is display only: the path, then the session's names.
+#      \t state \t src \t emoji \t colour \t agent_status \t status_at \t sname \t agent
+#   dir is display only: the agent, the path, then the session's names.
 #   sname: the short session name ("rusolv-28"), live rows only, else "-".
+#   agent: claude, codex or opencode.
 #   live: id = pane_id,    aux = pid
 #   lost: id = session_id, aux = pid          (rank 4: below every placed
 #         session, above the ended ones — there is nowhere to jump to)
@@ -125,9 +126,11 @@ function cw(s,   n, i, j, b, k, cp, w) {
 '
 
 sup="$(supervisor_dir)"
+ext="$(agent_dir)"
+codex_scan "$(tmux list-panes -a -f "$CODEX_FILTER" -F "$CODEX_FMT" 2>/dev/null)"
 sup_files=0
 ls "$sup"/*.json >/dev/null 2>&1 && sup_files=1
-if [ "$sup_files" = 1 ]; then
+if [ "$sup_files" = 1 ] || ls "$ext"/*.json >/dev/null 2>&1; then
 	# Fast path. Pane resolution happens here, in one place, so what follows
 	# only formats: every session either ends up with a pane id (tag B) or is
 	# marked unplaced (tag U), and nothing downstream has to know how that was
@@ -157,7 +160,7 @@ if [ "$sup_files" = 1 ]; then
 	# and the whole fast path was dead there. A function body parses fine;
 	# the substitution then contains only a simple command.
 	_collect_live() {
-		for f in "$sup"/*.json; do
+		for f in "$sup"/*.json "$ext"/*.json; do
 			[ -f "$f" ] || continue
 			# Braces, not a redirect on the assignment: bash applies the
 			# redirection after the expansion, so an unreadable file printed a
@@ -231,6 +234,7 @@ if [ "$sup_files" = 1 ]; then
 			# fallback for a placed pane, whose title carries the better one.
 			# An escaped quote ends it early; drop the stray backslash.
 			case "$line" in *'"name":"'*) rest="${line#*\"name\":\"}"; name="${rest%%\"*}"; name="${name%\\}" ;; *) name="" ;; esac
+			case "$line" in *'"agent":"codex"'*) agent=codex ;; *'"agent":"opencode"'*) agent=opencode ;; *) agent=claude ;; esac
 
 			# The supervisor names the pane as "Session:@window.%pane". Pane ids are
 			# per-server — %5 here and %5 on another tmux server are different panes
@@ -345,8 +349,8 @@ if [ "$sup_files" = 1 ]; then
 			# enough to suppress every reconcile arm.
 			age=-1
 			if upd_s="$(epoch_ms "$upd")"; then age="$upd_s"; fi
-			printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n' \
-				"$tag" "$pane" "$pid" "$status" "${cwd:--}" "$where" "$sid" "$age" "${name:--}"
+			printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n' \
+				"$tag" "$pane" "$pid" "$status" "${cwd:--}" "$where" "${sid:--}" "$age" "$agent" "${name:--}"
 		done
 	}
 	live_base="$(_collect_live)"
@@ -356,7 +360,18 @@ fi
 # mere existence. If the files are there but a format change made every row
 # unparsable, the documented CLI takes over — and a canary marks the drift so
 # it is a visible "update the plugin" instead of a silently empty navigator.
-if [ -z "$live_base" ] && command -v claude >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+# Judged on Claude's own rows: a Codex or OpenCode one says nothing about its
+# files. But with those rows there and an EMPTY sessions directory, no Claude is
+# running, and asking the CLI would cost 350ms on every Codex transition.
+other_base=""
+case "$live_base" in
+*"${T}claude$T"*) need_cli="" ;;
+*)
+	need_cli=1; other_base="$live_base"
+	[ -n "$live_base" ] && [ -d "$sup" ] && [ "$sup_files" = 0 ] && need_cli=""
+	;;
+esac
+if [ -n "$need_cli" ] && command -v claude >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
 	# Legacy path. Only reachable on a Claude Code old enough to have no
 	# supervisor files at all, so it optimises for being obvious rather than
 	# for forks: build a tty→pane index once, then look each session up in it.
@@ -378,12 +393,14 @@ if [ -z "$live_base" ] && command -v claude >/dev/null 2>&1 && command -v jq >/d
 				entry="${pane_index##* $tty|}"
 				[ "$entry" != "$pane_index" ] || continue   # this Claude is not in tmux
 				entry="${entry%% *}"
-				printf 'B\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n' \
+				printf 'B\t%s\t%s\t%s\t%s\t%s\t%s\t%d\tclaude\t%s\n' \
 					"${entry%%|*}" "$pid" "$status" "${cwd:--}" \
 					"${entry##*|}" "$sid" -1 "${name:--}"
 			done
 		}
 		live_base="$(_collect_legacy)"
+	else
+		live_base=""
 	fi
 	if [ "$sup_files" = 1 ] && [ -n "$live_base" ]; then
 		# Files present yet unparsable, while the CLI sees live sessions:
@@ -396,6 +413,7 @@ if [ -z "$live_base" ] && command -v claude >/dev/null 2>&1 && command -v jq >/d
 			tmux run-shell -b 'sleep 15; tmux set -gu @claude_tabs_notice' 2>/dev/null
 		fi
 	fi
+	[ -z "$other_base" ] || live_base="${live_base:+$live_base$NL}$other_base"
 fi
 
 # One pane, several Claude processes. The TUI, its daemon, a bg-pty spare and
@@ -425,7 +443,7 @@ if [ -n "$live_base" ]; then
 			# The winning record names the pane — unless it is a bg task
 			# (name "-"), which outranks the idle session it belongs to; then
 			# the first session record that has a name.
-			if ($9 != "-" && !(p in nm)) nm[p] = $9
+			if ($10 != "-" && !(p in nm)) nm[p] = $10
 			if (!(p in seen)) { order[++n] = p; seen[p] = 1 }
 			# On a rank tie keep the FRESHEST record. This read `a >= ba[p]`,
 			# so it skipped the newer one and kept the older; that stale
@@ -520,7 +538,7 @@ if [ -n "$live_base" ]; then
 			# a title carrying the glyph comes from Claude (before that it is
 			# the hostname, or a shell title); same glyph set as the window
 			# name in claude-tabs.tmux.
-			sn = ($9 == "-" ? "" : $9)
+			ag = $9; sn = ($10 == "-" ? "" : $10)
 			tt = ti[p]
 			if (!sub(/^(✳|✢|✶|✻|✽|·|⠂|⠐) /, "", tt) || tt == "Claude Code") tt = ""
 			nm = (sn == "" || plain != "") ? sn : "\033[1m" sn "\033[0m"
@@ -563,6 +581,8 @@ if [ -n "$live_base" ]; then
 			path = cwd
 			if (index(path, home) == 1) path = "~" substr(path, length(home) + 1)
 			if (nm != "") path = path "  " nm
+			kind = pad(ag, length(ag), 10)
+			path = (plain != "" ? kind : "\033[36m" kind "\033[0m") path
 
 			# Last-activity age for display. `age` is an absolute timestamp and
 			# must stay one — it is also the freshness column downstream, so
@@ -596,14 +616,14 @@ if [ -n "$live_base" ]; then
 				# only clue left to where the session went.
 				w = "unplaced " where
 				w = pad(w, cw(w), 17)
-				printf "4\tlost\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t-\n",
+				printf "4\tlost\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t-\t%s\n",
 					$7, pid, cwd, badge, w, path, state, src, e, c,
-					(status == "" ? "-" : status), (age < 0 ? "-" : age)
+					(status == "" ? "-" : status), (age < 0 ? "-" : age), ag
 				next
 			}
-			printf "%d\tlive\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
+			printf "%d\tlive\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n",
 				r, p, pid, cwd, badge, w, path, state, src, e, c, (status == "" ? "-" : status),
-				(age < 0 ? "-" : age), (sn == "" ? "-" : sn)
+				(age < 0 ? "-" : age), (sn == "" ? "-" : sn), ag
 		}
 	# Freshest first inside a rank. Without the second key the order within a
 	# group was whatever sort happened to produce, so six identical-looking
@@ -652,7 +672,7 @@ shown="$(get_tmux_option @claude-tabs-history-shown 15)"
 		}
 	BEGIN { n = split(live, ls, " "); for (i = 1; i <= n; i++) if (ls[i] != "") alive[ls[i]] = 1 }
 	{
-		ts = $1; sid = $2; cwd = $3; reason = $4; tp = $5; nm = $6
+		ts = $1; sid = $2; cwd = $3; reason = $4; tp = $5; nm = $6; ag = ($7 == "" ? "claude" : $7)
 		if (out >= max) next
 		if (sid == "" || (sid in alive) || (sid in seen)) next
 		seen[sid] = 1
@@ -676,19 +696,20 @@ shown="$(get_tmux_option @claude-tabs-history-shown 15)"
 		# The name captured at the end (field 6); rows written before it
 		# existed have none.
 		if (nm != "") path = path "  " nm
+		path = pad(ag, length(ag), 10) path
 
 		# "⏹" is U+23F9, East_Asian_Width N — ONE cell, unlike every badge
 		# emoji, which are two. Counting it as two padded these rows a cell
 		# short and left the ended block visibly out of line with the live one.
 		agecol = pad(a " ago", cw(a) + 4, 17)
 		if (plain != "")
-			printf "5\thist\t%s\t%s\t%s\t%s\t%s\t%s\tended\t-\t-\t0\t-\t-\t-\n",
-				sid, tp, cwd, pad("⏹ " reason, 2 + cw(reason), 19), agecol, path
+			printf "5\thist\t%s\t%s\t%s\t%s\t%s\t%s\tended\t-\t-\t0\t-\t-\t-\t%s\n",
+				sid, tp, cwd, pad("⏹ " reason, 2 + cw(reason), 19), agecol, path, ag
 		else
-			printf "5\thist\t%s\t%s\t%s\t%s\t%s\t\033[90m%s\033[0m\tended\t-\t-\t0\t-\t-\t-\n",
+			printf "5\thist\t%s\t%s\t%s\t%s\t%s\t\033[90m%s\033[0m\tended\t-\t-\t0\t-\t-\t-\t%s\n",
 				sid, tp, cwd,
 				pad("⏹ \033[90m" reason "\033[0m", 2 + cw(reason), 19),
-				pad("\033[90m" a " ago\033[0m", cw(a) + 4, 17), path
+				pad("\033[90m" a " ago\033[0m", cw(a) + 4, 17), path, ag
 		out++
 	}
 '

@@ -139,3 +139,131 @@ rename_windows() { # rename_windows [pane-or-window...] — none: every window
 	done
 	return 0
 }
+
+# --- Codex and OpenCode -----------------------------------------------------
+# Neither publishes session files the way Claude Code does, so their sessions
+# are recorded here in the same shape, plus "agent", and everything downstream
+# reads both directories alike. OpenCode's records come from opencode/tui.js,
+# Codex's from codex_scan below.
+agent_dir() {
+	printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/tmux-claude-tabs/agents"
+}
+
+# Codex says what it is doing in its pane title: a spinner while a turn runs,
+# "[ ! ] Action Required" (blinking to "[ . ]") while it is blocked. Its hooks
+# cannot be used for this: they run in a daemon shared by every Codex, whose
+# $TMUX_PANE is the pane that happened to start it (measured on 0.179: a
+# session in %4 reported %1). npm installs run under node, hence that name.
+CODEX_FILTER='#{m/r:^(codex|node),#{pane_current_command}}'
+CODEX_FMT="#{pane_id}	#{pane_tty}	#{session_name}:#{window_id}.#{pane_id}	=#{pane_current_path}	#{pane_title}"
+
+# pane→pid answers, kept for the life of the process so that a quiet poll tick
+# runs no `ps`: "|<pane>=<pid> <thread-id>|", or "|<pane>=- <title>|" for a
+# node pane that is not Codex, asked again when its title changes.
+_codex_pids="|"
+_codex_pid() { # _codex_pid <pane> <tty> <title> — sets cx_pid, cx_sid
+	local hit=""
+	cx_pid=""; cx_sid=""
+	case "$_codex_pids" in *"|$1="*) hit="${_codex_pids#*"|$1="}"; hit="${hit%%|*}" ;; esac
+	[ "$hit" = "- ${3//|/}" ] && return 1
+	if [ -z "$hit" ] || [ "${hit%% *}" = - ] || ! kill -0 "${hit%% *}" 2>/dev/null; then
+		_codex_pids="${_codex_pids/"|$1=$hit|"/|}"
+		# This tty only: every process's args took 90ms, for each Codex, on each
+		# navigator refresh.
+		hit="$(ps -o pid=,tty=,args= -t "${2#/dev/}" 2>/dev/null | awk -v t="${2#/dev/}" '
+			$2 == t {
+				n = split($3, a, "/")
+				if (a[n] !~ /^codex(-(x86_64|aarch64).*)?$/) next
+				if ($4 ~ /^(exec|e|app-server|exec-server|mcp|sandbox|debug)$/) next
+				print $1, ($4 == "resume" && $5 ~ /^[0-9a-f-]+$/ && length($5) == 36 ? $5 : "")
+				exit
+			}')"
+		[ -n "$hit" ] || hit="- ${3//|/}"
+		_codex_pids="$_codex_pids$1=$hit|"
+		[ "${hit%% *}" != - ] || return 1
+	fi
+	cx_pid="${hit%% *}"; cx_sid="${hit#* }"
+}
+
+codex_scan() { # codex_scan <list-panes output in CODEX_FMT> — refresh the records
+	local dir f pid pane tty loc cwd title status name s head old upd started
+	dir="$(agent_dir)"
+	for f in "$dir"/*.json; do
+		[ -f "$f" ] || continue
+		pid="${f##*/}"; pid="${pid%.json}"
+		kill -0 "$pid" 2>/dev/null || rm -f "$f"
+	done
+	[ -n "$1" ] || return 0
+	[ -d "$dir" ] || priv_mkdir "$dir"
+	while IFS='	' read -r pane tty loc cwd title; do
+		_codex_pid "$pane" "$tty" "$title" || continue
+		old=""
+		[ -f "$dir/$cx_pid.json" ] && IFS= read -r old <"$dir/$cx_pid.json"
+		status=idle; name="$title"
+		case "$title" in
+		*'[ '?' ] Action Required'*)
+			status=waiting
+			name="${title#*Action Required}"; name="${name# | }"
+			;;
+		*)
+			for s in ⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏; do
+				case " $title " in *" $s "*) status=busy; name="${title/"$s"/}"; name="${name# }"; break ;; esac
+			done
+			;;
+		esac
+		started="${old#*\"startedAt\":}"; started="${started%%,*}"
+		upd="${old#*\"statusUpdatedAt\":}"; upd="${upd%\}}"
+		# The spinner also covers MCP start-up, before there is a thread to name:
+		# not a turn, and its end must not be announced as one.
+		case "$status:$name" in
+		busy:*' | '*) ;;
+		busy:*) [ -n "$old" ] && [ "$(($(date +%s) - started / 1000))" -ge 30 ] || status=idle ;;
+		esac
+		name="${name%% | *}"
+		# The readers cut a value at the next quote.
+		name="${name//\\/}"; name="${name//\"/}"
+		cwd="${cwd#=}"; cwd="${cwd//\\/}"; cwd="${cwd//\"/}"
+		head="{\"pid\":$cx_pid,\"sessionId\":\"$cx_sid\",\"cwd\":\"$cwd\",\"kind\":\"interactive\",\"agent\":\"codex\",\"status\":\"$status\",\"tmux\":\"$loc\",\"name\":\"$name\","
+		case "$old" in "$head"*) continue ;; esac
+		s="$(date +%s)000"
+		[ -n "$old" ] || started="$s"
+		case "$old" in *"\"status\":\"$status\""*) ;; *) upd="$s" ;; esac
+		printf '%s"startedAt":%s,"statusUpdatedAt":%s}\n' "$head" "$started" "$upd" \
+			>"$dir/.$cx_pid.$$" 2>/dev/null && mv -f "$dir/.$cx_pid.$$" "$dir/$cx_pid.json"
+	done <<-EOF
+		$1
+	EOF
+	return 0
+}
+
+# The thread id of a Codex that has just ended. It is in no title, so: the
+# "codex resume <id>" line Codex prints on its way out, else (killed, or the
+# pane went with it) the thread of that name and directory written to last.
+codex_ended_id() { # codex_ended_id <pane> <name> <cwd>
+	local id home f best=""
+	id="$(tmux capture-pane -p -J -S -200 -t "$1" 2>/dev/null |
+		sed -n 's/.*codex resume \([0-9a-f-]\{36\}\).*/\1/p' | tail -1)"
+	# Already filed: the line an earlier Codex left in this pane.
+	[ -n "$id" ] && [ -f "$(history_spool)/$id" ] && id=""
+	if [ -z "$id" ] && [ -n "$2" ]; then
+		home="${CODEX_HOME:-$HOME/.codex}"
+		for id in $(CT_N="$2" awk '
+			BEGIN { n = ENVIRON["CT_N"]; cut = sub(/(\.\.\.|…)$/, "", n) }
+			{
+				i = index($0, "\"thread_name\":\"" n)
+				if (!i || !match($0, /"id":"[0-9a-f-]+"/)) next
+				if (!cut && substr($0, i + 15 + length(n), 1) != "\"") next
+				print substr($0, RSTART + 6, RLENGTH - 7)
+			}' "$home/session_index.jsonl" 2>/dev/null | sort -u); do
+			f="$(codex_transcript "$id")"
+			[ -f "$f" ] && head -1 "$f" | grep -qF "\"cwd\":\"$3\"" || continue
+			[ -z "$best" ] || [ "$f" -nt "$best" ] && best="$f"
+		done
+		id="${best%.jsonl}"; id="${id: -36}"
+	fi
+	printf '%s' "$id"
+}
+
+codex_transcript() { # codex_transcript <thread-id>
+	ls "${CODEX_HOME:-$HOME/.codex}"/sessions/*/*/*/rollout-*"$1".jsonl 2>/dev/null | head -1
+}

@@ -20,6 +20,9 @@
 #   ./hooks/install.sh --settings P    operate on P instead of ~/.claude/settings.json
 #   ./hooks/install.sh --tmux-conf P   also append the run-shell line to P
 #   ./hooks/install.sh --quiet         say nothing except errors
+#   ./hooks/install.sh --opencode      link the OpenCode plugin into its config
+#                                      directory, and nothing else (--uninstall
+#                                      removes the link again)
 
 set -euo pipefail
 
@@ -36,6 +39,7 @@ while [ $# -gt 0 ]; do
 	--uninstall) mode=uninstall ;;
 	--dry-run) dry=1 ;;
 	--print) mode=print ;;
+	--opencode) mode=opencode ;;
 	--quiet) quiet=1 ;;
 	--settings)
 		[ "$#" -ge 2 ] || { echo "--settings needs a path" >&2; exit 2; }
@@ -66,6 +70,33 @@ die() {
 	printf 'error: %s\n' "$*" >&2
 	exit 1
 }
+
+# One symlink, so a plugin update reaches OpenCode by itself. Only a link to
+# some clone's opencode/ is ever replaced or removed.
+oc_link="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/plugins/tmux-claude-tabs"
+oc_ours() { [ -L "$oc_link" ] && case "$(readlink "$oc_link")" in */opencode) true ;; *) false ;; esac; }
+if [ "$mode" = opencode ]; then
+	if [ -e "$oc_link" ] || [ -L "$oc_link" ]; then
+		oc_ours || die "$oc_link exists and is not ours — move it away first"
+	fi
+	if [ "$dry" -eq 1 ]; then
+		say "would link $oc_link -> $repo/opencode"
+		exit 0
+	fi
+	mkdir -p "${oc_link%/*}"
+	rm -f "$oc_link"
+	ln -s "$repo/opencode" "$oc_link"
+	say "OpenCode plugin linked: $oc_link"
+	exit 0
+fi
+if [ "$mode" = uninstall ] && oc_ours; then
+	if [ "$dry" -eq 1 ]; then
+		say "would remove $oc_link"
+	else
+		rm -f "$oc_link"
+		say "OpenCode plugin link removed: $oc_link"
+	fi
+fi
 
 [ -x "$hook" ] || die "hook script not found or not executable: $hook"
 # --print writes nothing, so it must not demand the tool used for writing.

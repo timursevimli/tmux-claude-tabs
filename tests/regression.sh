@@ -18,8 +18,9 @@ REPO="${REPO:-/repo}"          # container default; override to run on a host
 export TMUX_TMPDIR=/tmp/ct-tmuxdir; mkdir -p "$TMUX_TMPDIR"
 export XDG_DATA_HOME=/tmp/xdg
 export CLAUDE_TABS_SUPERVISOR_DIR=/tmp/fakesup
-# An install without --settings writes to ~/.claude: not the real one.
-export CLAUDE_SETTINGS=/tmp/ct-claude-settings.json
+# Every --uninstall below also takes the OpenCode link down, and an install
+# without --settings writes to ~/.claude: neither may be the real one.
+export OPENCODE_CONFIG_DIR=/tmp/ct-opencode CLAUDE_SETTINGS=/tmp/ct-claude-settings.json
 rm -rf /tmp/xdg /tmp/fakesup; mkdir -p /tmp/fakesup
 SPOOL="$XDG_DATA_HOME/tmux-claude-tabs/ended"
 pass=0; fail=0
@@ -234,7 +235,7 @@ printf '%s\n' '{"type":"ai-title","aiTitle":"Old title","sessionId":"h2"}' \
 	'{"type":"custom-title","customTitle":"Мой \"проект\"","sessionId":"h2"}' >/tmp/ct-h2.jsonl
 env -u TMUX -u TMUX_PANE PATH="$NOPS:$PATH" bash -c 'printf "%s" "{\"session_id\":\"h2\",\"cwd\":\"/tmp\",\"transcript_path\":\"/tmp/ct-h2.jsonl\"}" | XDG_DATA_HOME='"$XDG_DATA_HOME"' '"$REPO"'/hooks/claude-tabs.sh end'
 ck "spool records the session name" "$(cut -f6 "$SPOOL/h2")" 'Мой "проект"'
-ck "the ended row shows it" "$(CLAUDE_TABS_PLAIN=1 "$REPO/scripts/agents.sh" | awk -F'\t' '$3=="h2" {print $8}')" '/tmp  Мой "проект"'
+ck "the ended row shows it" "$(CLAUDE_TABS_PLAIN=1 "$REPO/scripts/agents.sh" | awk -F'\t' '$3=="h2" {print $8}')" 'claude    /tmp  Мой "проект"'
 "$REPO/scripts/navigator.sh" dispose hist h2 /tmp/ct-h2.jsonl; rm -f /tmp/ct-h2.jsonl
 # --- supervisor fast path (files without trailing newline, like the real ones)
 # The watcher verifies the process behind a session file is alive, so
@@ -270,7 +271,7 @@ ck "no-tty session filtered" "$(printf '%s\n' "$rows" | grep -c sv2)" "0"
 printf '%s' "{\"pid\":$LIVEPID,\"sessionId\":\"sv1\",\"kind\":\"interactive\",\"status\":\"busy\",\"cwd\":\"/tmp/p1\",\"statusUpdatedAt\":$(( $(date +%s) * 1000 )),\"tmux\":\"alpha:@1.$T\",\"name\":\"p1-ab\",\"nameSource\":\"derived\"}" > "/tmp/fakesup/$LIVEPID.json"
 tmux select-pane -t "$T" -T '✳ Fix the login bug'
 ck "a live row shows the short name, then the pane title" \
-	"$(CLAUDE_TABS_PLAIN=1 "$REPO/scripts/agents.sh" | awk -F'\t' -v p="$T" '$2=="live" && $3==p {print $8 "|" $15}')" "/tmp/p1  p1-ab  Fix the login bug|p1-ab"
+	"$(CLAUDE_TABS_PLAIN=1 "$REPO/scripts/agents.sh" | awk -F'\t' -v p="$T" '$2=="live" && $3==p {print $8 "|" $15}')" "claude    /tmp/p1  p1-ab  Fix the login bug|p1-ab"
 "$REPO/scripts/navigator.sh" sync force >/dev/null 2>&1
 ck "sync publishes the short name on the pane" "$(tmux show -pqv -t "$T" @claude_tabs_sname)" "p1-ab"
 mv "/tmp/fakesup/$LIVEPID.json" /tmp/ct-held.json
@@ -280,7 +281,7 @@ mv /tmp/ct-held.json "/tmp/fakesup/$LIVEPID.json"
 for title in '✳ Claude Code' 'myhost.local' 'Привет мир'; do
 	tmux select-pane -t "$T" -T "$title"
 	ck "a title without Claude's glyph is not a name: $title" \
-		"$(CLAUDE_TABS_PLAIN=1 "$REPO/scripts/agents.sh" | awk -F'\t' -v p="$T" '$2=="live" && $3==p {print $8}')" "/tmp/p1  p1-ab"
+		"$(CLAUDE_TABS_PLAIN=1 "$REPO/scripts/agents.sh" | awk -F'\t' -v p="$T" '$2=="live" && $3==p {print $8}')" "claude    /tmp/p1  p1-ab"
 done
 tmux select-pane -t "$T" -T ''
 # The watcher, both directions. It replaced a one-shot `recheck` that could
@@ -2153,6 +2154,180 @@ ck "...and the hook command puts nothing on the screen" \
 	"$(tmux display -p -t "$SCRW" '#{pane_in_mode}' 2>/dev/null)" "0"
 [ "$(tmux display -p -t "$SCRW" '#{pane_in_mode}' 2>/dev/null)" = 1 ] && tmux send-keys -t "$SCRW" q 2>/dev/null
 rm -rf "$XDG_DATA_HOME/tmux-claude-tabs/sync.lock"; tmux kill-window -t "$SCRW" 2>/dev/null
+
+
+# --- Codex and OpenCode. Codex is read off its pane title — its hooks run in a
+# daemon shared by every Codex and name the wrong pane — and OpenCode off the
+# records opencode/tui.js writes. `sleep` under the name codex stands in for the
+# TUI: tmux and ps both report the name it was started by.
+rm -f /tmp/fakesup/*.json; tmux set -gu @claude_tabs_notice
+CXD="$XDG_DATA_HOME/cx"; mkdir -p "$CXD/bin" "$CXD/proj" "$CXD/home/sessions/2026/01/02"; CXD="$(cd "$CXD" && pwd -P)"
+AG="$XDG_DATA_HOME/tmux-claude-tabs/agents"; CXS="$CXD/snap"
+cp "$(type -P sleep)" "$CXD/bin/codex"
+# macOS kills a copy of a system binary unless it is signed again.
+command -v codesign >/dev/null 2>&1 && codesign -f -s - "$CXD/bin/codex" 2>/dev/null
+# tmux 3.4 can leave a dead pane process a zombie, which kill -0 calls alive,
+# until it next starts a child: the run-shell is that child.
+gone() { local i; for i in $(seq 1 30); do tmux run-shell true; kill -0 "$1" 2>/dev/null || break; sleep 0.1; done; }
+CXP=$(tmux new-window -d -P -F '#{pane_id}' -t alpha: -c "$CXD/proj" "exec '$CXD/bin/codex' 300")
+CXQ=$(tmux new-window -d -P -F '#{pane_id}' -t alpha: -c "$CXD/proj" "exec '$CXD/bin/codex' 301")
+for i in $(seq 1 30); do [ "$(tmux display -p -t "$CXQ" '#{pane_current_command}')" = codex ] && break; sleep 0.1; done
+cxp() { CODEX_HOME="$CXD/home" "$REPO/scripts/navigator.sh" poll once "$CXS"; }
+cxt() { tmux select-pane -t "${2:-$CXP}" -T "$1"; cxp; }
+cxpid() { sed -n "s/^{\"pid\":\([0-9]*\),.*\.$1\",\"name\".*/\1/p" "$AG"/*.json; }   # the pid on record for a pane
+ntc() { tmux show -gqv @claude_tabs_notice | grep -o "$1" | head -1; tmux set -gu @claude_tabs_notice; }
+till() { local i; for i in $(seq 1 80); do [ "$(st "$1")" = "$2" ] && break; sleep 0.1; done; st "$1"; }
+# Claude's hooks alive on the same server: they must not own these badges.
+tmux set -g @claude_tabs_hooks_at "$(date +%s)"
+cxt '⠋ proj'; ck "codex: the start-up spinner is not a turn" "$(st "$CXP")" "idle"
+cxt '⠙ fix it | proj'; ck "codex: spinner -> working, hooks alive or not" "$(st "$CXP")/$(lb "$CXP")" "tool/working"
+ck "codex: the thread name reaches the tab" "$(tmux show -pqv -t "$CXP" @claude_tabs_sname)" "fix it"
+ck "codex: a second one is untouched" "$(st "$CXQ")" "idle"
+cxt '[ . ] Action Required | fix it | proj'; ck "codex: blocked -> needs you" "$(st "$CXP")" "wait"
+ck "codex: ...and notifies, hooks alive or not" "$(ntc 'needs you')" "needs you"
+cxt 'fix it | proj'; ck "codex: title at rest -> done" "$(st "$CXP")" "done"
+ck "codex: ...and notifies of that too" "$(ntc 'done')" "done"
+CXPID="$(tmux display -p -t "$CXP" '#{pane_pid}')"
+ck "codex: the row says which agent it is" \
+	"$(CLAUDE_TABS_PLAIN=1 "$REPO/scripts/agents.sh" | awk -F'\t' -v p="$CXP" '$3 == p { print $4 "|" $8 "|" $15 "|" $16 }')" \
+	"$CXPID|codex     $CXD/proj  fix it|fix it|codex"
+# A Claude in the same window: one badge for both, the more urgent of them.
+CXC=$(tmux split-window -d -P -F '#{pane_id}' -t "$CXP" 'exec sleep 303'); CXCPID="$(tmux display -p -t "$CXC" '#{pane_pid}')"
+printf '{"pid":%s,"sessionId":"mix1","kind":"interactive","status":"busy","cwd":"/tmp","statusUpdatedAt":%s000,"tmux":"alpha:@1.%s"}' \
+	"$CXCPID" "$(date +%s)" "$CXC" >"/tmp/fakesup/$CXCPID.json"
+cxt '[ ! ] Action Required | fix it | proj'
+ck "one window: a blocked Codex outranks a working Claude" "$(st "$CXP")/$(st "$CXC")/$(ws "$CXP")" "wait/tool/wait"
+cxt 'fix it | proj'
+ck "one window: ...and a working Claude a finished Codex" "$(st "$CXP")/$(st "$CXC")/$(ws "$CXP")" "done/tool/tool"
+rm -f "/tmp/fakesup/$CXCPID.json"; tmux kill-pane -t "$CXC"
+# The npm install: node leads the pane and the real binary is its child. A
+# renamed bash does for node, which not every machine here has.
+cp "$(type -P bash)" "$CXD/bin/node"
+command -v codesign >/dev/null 2>&1 && codesign -f -s - "$CXD/bin/node" 2>/dev/null
+CXN=$(tmux new-window -d -P -F '#{pane_id}' -t alpha: -c "$CXD/proj" "exec '$CXD/bin/node' -c \"'$CXD/bin/codex' 304; :\"")
+CXM=$(tmux new-window -d -P -F '#{pane_id}' -t alpha: -c "$CXD/proj" "exec '$CXD/bin/node' -c 'sleep 305; :'")
+for i in $(seq 1 30); do [ "$(tmux display -p -t "$CXM" '#{pane_current_command}')" = node ] && break; sleep 0.1; done
+cxt 'npm one | proj' "$CXN"; cxt '⠹ npm one | proj' "$CXN"
+ck "codex: found under node" "$(tmux display -p -t "$CXN" '#{pane_current_command}')/$(st "$CXN")" "node/tool"
+ck "codex: any other node is left alone" "$(cxpid "$CXM")/$(st "$CXM")" "/"
+# The daemon itself, which asks tmux for its token and every title in one go;
+# all the ticks above were single ones. The titles change only once it has gone
+# quiet: a reconcile reads them too, and its opening ones would hide a poller
+# that does not.
+tmux set -g @claude-tabs-poll-every 1; tmux set -g @claude-tabs-poll-idle-every 1; tmux set -g @claude_tabs_poll_token cxd
+CODEX_HOME="$CXD/home" "$REPO/scripts/navigator.sh" poll cxd >/dev/null 2>&1 & CXDP=$!
+sleep 4
+tmux select-pane -t "$CXP" -T '⠼ fix it | proj'; ck "poll daemon: follows a Codex into a turn" "$(till "$CXP" tool)" "tool"
+tmux select-pane -t "$CXP" -T 'fix it | proj'; ck "poll daemon: ...and out of it" "$(till "$CXP" done)" "done"
+tmux set -gu @claude_tabs_poll_token; for i in $(seq 1 40); do kill -0 "$CXDP" 2>/dev/null || break; sleep 0.1; done
+ck "poll daemon: leaves when its token goes" "$(kill -0 "$CXDP" 2>/dev/null && echo up || echo gone)" "gone"
+tmux set -gu @claude-tabs-poll-every; tmux set -gu @claude-tabs-poll-idle-every
+tmux kill-window -t "$CXN"; tmux kill-window -t "$CXM"; cxp
+# Killed, so no "codex resume" line: the id comes from Codex's own index, and
+# from the thread of THIS directory when two share the name.
+CXI=01a2be5b-1250-74c3-9ba5-0c9f87127a12; CXO=01a2be5b-1250-74c3-9ba5-0c9f87127a13
+printf '{"id":"%s","thread_name":"fix it","updated_at":"x"}\n' "$CXI" "$CXO" >"$CXD/home/session_index.jsonl"
+printf '{"type":"session_meta","payload":{"cwd":"%s"}}\n' "$CXD/proj" >"$CXD/home/sessions/2026/01/02/rollout-a-$CXI.jsonl"
+printf '{"type":"session_meta","payload":{"cwd":"/elsewhere"}}\n' >"$CXD/home/sessions/2026/01/02/rollout-b-$CXO.jsonl"
+printf '{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"codex says"}]}}\n' \
+	>>"$CXD/home/sessions/2026/01/02/rollout-a-$CXI.jsonl"
+kill "$CXPID"; gone "$CXPID"
+CODEX_HOME="$CXD/home" "$REPO/scripts/navigator.sh" poll once "$CXS"
+ck "codex: a killed one is filed under its own thread id" "$(cut -f3,6,7 "$SPOOL/$CXI" 2>/dev/null)" "$CXD/proj	fix it	codex"
+ck "codex: ...and says so in the ended list" \
+	"$(CLAUDE_TABS_PLAIN=1 "$REPO/scripts/agents.sh" | awk -F'\t' -v s="$CXI" '$3 == s { print $8 }')" "codex     $CXD/proj  fix it"
+ck "codex: ...and nothing under its namesake's" "$([ -f "$SPOOL/$CXO" ] && echo filed || echo no)" "no"
+ck "codex: its record goes with it" "$([ -f "$AG/$CXPID.json" ] && echo left || echo gone)" "gone"
+ck "codex: preview reads its transcript" \
+	"$("$REPO/scripts/preview.sh" hist "$CXI" "$(cut -f5 "$SPOOL/$CXI")" codex | grep -c '^codex says$')" "1"
+tmux kill-window -t "$CXQ" 2>/dev/null
+# /quit from a shell: the id is in the line Codex leaves on the screen — and
+# still there for the next Codex in that pane, which is not that thread.
+CXA=01a2be5b-1250-74c3-9ba5-0c9f87127a14; CXB=01a2be5b-1250-74c3-9ba5-0c9f87127a15
+printf '{"id":"%s","thread_name":"second","updated_at":"x"}\n' "$CXB" >>"$CXD/home/session_index.jsonl"
+printf '{"type":"session_meta","payload":{"cwd":"%s"}}\n' "$CXD/proj" >"$CXD/home/sessions/2026/01/02/rollout-c-$CXB.jsonl"
+printf 'cq() { "%s" 306; [ -z "$1" ] || printf "To continue this session, run:\\n  codex resume %%s\\n" "$1"; }\n' "$CXD/bin/codex" >"$CXD/rc"
+CXR=$(tmux new-window -d -P -F '#{pane_id}' -t alpha: -c "$CXD/proj" "exec bash --noprofile --rcfile '$CXD/rc' -i")
+cxrun() { # cxrun <title> [id printed on exit] — one Codex in that shell, start to end
+	local i p=""
+	tmux send-keys -t "$CXR" "cq ${2:-}" Enter
+	for i in $(seq 1 50); do [ "$(tmux display -p -t "$CXR" '#{pane_current_command}')" = codex ] && break; sleep 0.1; done
+	cxt "$1 | proj" "$CXR"; p="$(cxpid "$CXR")"; kill "$p"; gone "$p"
+	for i in $(seq 1 50); do [ "$(tmux display -p -t "$CXR" '#{pane_current_command}')" = bash ] && break; sleep 0.1; done
+	sleep 0.3; cxp
+}
+cxrun first "$CXA"; ck "codex: /quit files the id it printed" "$(cut -f2,6,7 "$SPOOL/$CXA" 2>/dev/null)" "$CXA	first	codex"
+ck "codex: ...and clears the badge" "$(st "$CXR")" ""
+# Resumed and quit again: back at the top of the list, not left where it was.
+printf '{"id":"%s","thread_name":"first","updated_at":"x"}\n' "$CXA" >>"$CXD/home/session_index.jsonl"
+printf '{"type":"session_meta","payload":{"cwd":"%s"}}\n' "$CXD/proj" >"$CXD/home/sessions/2026/01/02/rollout-d-$CXA.jsonl"
+printf '1\t%s\tx\tended\t-\tfirst\tcodex\n' "$CXA" >"$SPOOL/$CXA"
+cxrun first "$CXA"; ck "codex: ending again files it again" "$([ "$(cut -f1 "$SPOOL/$CXA")" -gt 1 ] && echo new || echo old)" "new"
+cxrun second; ck "codex: the next one in that pane is not taken for it" "$(cut -f2,6,7 "$SPOOL/$CXB" 2>/dev/null)" "$CXB	second	codex"
+tmux kill-window -t "$CXR"
+
+# Resume runs the agent the session belongs to.
+tmux set -g remain-on-exit on
+rsm() { "$REPO/scripts/navigator.sh" resume "" "$1" "$CXD/proj" ${2+"$2"}
+	tmux list-panes -a -F '#{pane_start_command}' | grep -F "$1" | tr -d "\"'\\\\"; }
+ck "resume: codex" "$(rsm rs-1 codex)" "codex resume rs-1"
+ck "resume: opencode" "$(rsm rs-2 opencode)" "opencode --session rs-2"
+ck "resume: claude is what it was" "$(rsm rs-3)" "claude --resume rs-3"
+tmux set -g remain-on-exit off
+tmux list-panes -a -F '#{pane_id} #{pane_start_command}' | grep 'rs-[123]' | while read -r p _; do tmux kill-pane -t "$p"; done
+
+OCP=$(tmux new-window -d -P -F '#{pane_id}' -t alpha: 'exec sleep 302'); OCPID="$(tmux display -p -t "$OCP" '#{pane_pid}')"
+ocr() { printf '{"pid":%s,"sessionId":"%s","cwd":"/tmp","status":"%s","kind":"interactive","agent":"opencode","tmux":"alpha:@1.%s","name":"oc name","startedAt":%s000,"statusUpdatedAt":%s000}\n' \
+	"$OCPID" "${2:-ses_x}" "$1" "$OCP" "$(date +%s)" "$(date +%s)" >"$AG/$OCPID.json"; "$REPO/scripts/navigator.sh" poll once "$CXS"; }
+ocr busy; ck "opencode: busy record -> working" "$(st "$OCP")" "tool"
+ntc . >/dev/null; ocr waiting; ck "opencode: waiting record -> needs you, and notifies" "$(st "$OCP")/$(ntc 'needs you')" "wait/needs you"
+ocr shell; ck "opencode: background job -> hourglass, no Claude watcher" \
+	"$(st "$OCP")/$(tmux show -pqv -t "$OCP" @claude_tabs_watch)" "bg/"
+ocr idle; ck "opencode: settled -> done, and notifies" "$(st "$OCP")/$(ntc 'done')" "done/done"
+ocr idle ses_y; ck "opencode: switching session inside it ends nothing" \
+	"$(st "$OCP")/$([ -f "$SPOOL/ses_x" ] && echo filed || echo no)" "done/no"
+ocr idle
+"$REPO/scripts/navigator.sh" sweep; ck "opencode: sweep keeps a live badge" "$(st "$OCP")" "done"
+"$REPO/scripts/navigator.sh" dispose live "$OCP" "$OCPID"
+gone "$OCPID"
+"$REPO/scripts/navigator.sh" poll once "$CXS"
+ck "opencode: ctrl-x ends it and files the session" "$(cut -f2,6,7 "$SPOOL/ses_x" 2>/dev/null)" "ses_x	oc name	opencode"
+
+# The plugin itself, against a stand-in for OpenCode's context: a subagent's
+# pending permission must win over its parent's running turn.
+if command -v node >/dev/null 2>&1; then
+	cp "$REPO/opencode/tui.js" "$CXD/tui.mjs"
+	cat >"$CXD/drive.mjs" <<'EOF'
+import plugin from "./tui.mjs"
+import { existsSync, readFileSync } from "node:fs"
+const file = `${process.env.XDG_DATA_HOME}/tmux-claude-tabs/agents/${process.pid}.json`
+const stop = plugin.setup({
+  ui: { router: { current: () => ({ type: "session", sessionID: "child" }) }, tabs: { enabled: () => false } },
+  data: { job: { list: () => [] }, session: {
+    root: () => "root", family: () => ["root", "child"], status: (id) => (id === "root" ? "running" : "idle"),
+    get: () => ({ title: 'a "b" | c', location: { directory: "/w" } }),
+    permission: { list: (id) => (id === "child" ? [{}] : undefined) }, form: { list: () => undefined } } },
+})
+for (let i = 0; i < 50 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 100))
+const r = JSON.parse(readFileSync(file, "utf8"))
+stop()
+console.log([r.sessionId, r.status, r.name, r.cwd, r.tmux.endsWith(process.env.TMUX_PANE), existsSync(file)].join("/"))
+EOF
+	ck "opencode plugin: record, urgency across subagents, clean-up" \
+		"$(TMUX_PANE=$T node "$CXD/drive.mjs" 2>&1)" "root/waiting/a b c//w/true/false"
+else
+	sk "opencode plugin: no node"
+fi
+
+OCC="$CXD/occ"; OCL="$OCC/plugins/tmux-claude-tabs"
+OPENCODE_CONFIG_DIR="$OCC" "$REPO/hooks/install.sh" --opencode --quiet
+ck "--opencode links the plugin" "$(readlink "$OCL")" "$(cd "$REPO" && pwd)/opencode"
+printf '{}' >"$CXD/settings.json"
+OPENCODE_CONFIG_DIR="$OCC" "$REPO/hooks/install.sh" --uninstall --dry-run --quiet --settings "$CXD/settings.json" >/dev/null 2>&1
+ck "--uninstall --dry-run keeps the link" "$([ -L "$OCL" ] && echo kept)" "kept"
+rm -f "$OCL"; mkdir "$OCL"; rc=0; OPENCODE_CONFIG_DIR="$OCC" "$REPO/hooks/install.sh" --opencode --quiet 2>/dev/null || rc=$?
+ck "--opencode refuses to replace what is not ours" "$rc/$([ -d "$OCL" ] && echo kept)" "1/kept"
+tmux set -gu @claude_tabs_hooks_at
 
 
 # --- `hooks/install.sh --uninstall` from a plain terminal must clear the server
