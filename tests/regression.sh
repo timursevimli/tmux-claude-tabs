@@ -18,6 +18,8 @@ REPO="${REPO:-/repo}"          # container default; override to run on a host
 export TMUX_TMPDIR=/tmp/ct-tmuxdir; mkdir -p "$TMUX_TMPDIR"
 export XDG_DATA_HOME=/tmp/xdg
 export CLAUDE_TABS_SUPERVISOR_DIR=/tmp/fakesup
+# An install without --settings writes to ~/.claude: not the real one.
+export CLAUDE_SETTINGS=/tmp/ct-claude-settings.json
 rm -rf /tmp/xdg /tmp/fakesup; mkdir -p /tmp/fakesup
 SPOOL="$XDG_DATA_HOME/tmux-claude-tabs/ended"
 pass=0; fail=0
@@ -36,6 +38,10 @@ same_bytes() { # same_bytes <a> <b>
 		[ "$(cksum <"$1")" = "$(cksum <"$2")" ]
 	fi
 }
+
+# Without $TMUX the hook climbs its ancestors with `ps` to find a server, and
+# from a suite run inside tmux that is the real one. A blind ps ends the climb.
+NOPS=/tmp/ct-nops; mkdir -p "$NOPS"; printf '#!/bin/sh\n' >"$NOPS/ps"; chmod +x "$NOPS/ps"
 
 sk() { skip=$((skip+1)); echo "SKIP: $1"; }
 
@@ -218,7 +224,7 @@ tmux set -pu -t "$T" @claude_tabs_state; tmux set -wu -t "$T" @claude_tabs_state
 hk permission '{"session_id":"s1","tool_name":"RGV"}'; sleep 0.3
 ck "visible suppressed" "$(tmux show -gqv @claude_tabs_notice)" ""
 # --- spool history
-env -u TMUX -u TMUX_PANE bash -c 'printf "%s" "{\"session_id\":\"h1\",\"cwd\":\"/tmp\",\"transcript_path\":\"/tmp/x\"}" | XDG_DATA_HOME='"$XDG_DATA_HOME"' '"$REPO"'/hooks/claude-tabs.sh end'
+env -u TMUX -u TMUX_PANE PATH="$NOPS:$PATH" bash -c 'printf "%s" "{\"session_id\":\"h1\",\"cwd\":\"/tmp\",\"transcript_path\":\"/tmp/x\"}" | XDG_DATA_HOME='"$XDG_DATA_HOME"' '"$REPO"'/hooks/claude-tabs.sh end'
 ck "spool append" "$(ls "$SPOOL" | wc -l | tr -d ' ')" "1"
 "$REPO/scripts/navigator.sh" dispose hist h1 /tmp/x; ck "spool forget" "$(ls "$SPOOL" 2>/dev/null | wc -l | tr -d ' ')" "0"
 # The session's name is captured from the transcript at the end: /rename beats
@@ -226,7 +232,7 @@ ck "spool append" "$(ls "$SPOOL" | wc -l | tr -d ' ')" "1"
 printf '%s\n' '{"type":"ai-title","aiTitle":"Old title","sessionId":"h2"}' \
 	'{"type":"user","message":"\"type\":\"custom-title\",\"customTitle\":\"FAKE\""}' \
 	'{"type":"custom-title","customTitle":"Мой \"проект\"","sessionId":"h2"}' >/tmp/ct-h2.jsonl
-env -u TMUX -u TMUX_PANE bash -c 'printf "%s" "{\"session_id\":\"h2\",\"cwd\":\"/tmp\",\"transcript_path\":\"/tmp/ct-h2.jsonl\"}" | XDG_DATA_HOME='"$XDG_DATA_HOME"' '"$REPO"'/hooks/claude-tabs.sh end'
+env -u TMUX -u TMUX_PANE PATH="$NOPS:$PATH" bash -c 'printf "%s" "{\"session_id\":\"h2\",\"cwd\":\"/tmp\",\"transcript_path\":\"/tmp/ct-h2.jsonl\"}" | XDG_DATA_HOME='"$XDG_DATA_HOME"' '"$REPO"'/hooks/claude-tabs.sh end'
 ck "spool records the session name" "$(cut -f6 "$SPOOL/h2")" 'Мой "проект"'
 ck "the ended row shows it" "$(CLAUDE_TABS_PLAIN=1 "$REPO/scripts/agents.sh" | awk -F'\t' '$3=="h2" {print $8}')" '/tmp  Мой "проект"'
 "$REPO/scripts/navigator.sh" dispose hist h2 /tmp/ct-h2.jsonl; rm -f /tmp/ct-h2.jsonl
@@ -1458,7 +1464,7 @@ tmux set -pu -t "$T" @claude_tabs_state; tmux set -pu -t "$T" @claude_tabs_at
 # in, plus the transcript paths beside them. It must not be world-readable,
 # and neither must anything the plugin creates on the way to it.
 rm -rf "$XDG_DATA_HOME/tmux-claude-tabs"
-env -u TMUX -u TMUX_PANE bash -c 'printf "%s" "{\"session_id\":\"perm1\",\"cwd\":\"/tmp\",\"transcript_path\":\"/tmp/x\"}" | XDG_DATA_HOME='"$XDG_DATA_HOME"' '"$REPO"'/hooks/claude-tabs.sh end'
+env -u TMUX -u TMUX_PANE PATH="$NOPS:$PATH" bash -c 'printf "%s" "{\"session_id\":\"perm1\",\"cwd\":\"/tmp\",\"transcript_path\":\"/tmp/x\"}" | XDG_DATA_HOME='"$XDG_DATA_HOME"' '"$REPO"'/hooks/claude-tabs.sh end'
 for d in "$XDG_DATA_HOME/tmux-claude-tabs" "$SPOOL"; do
 	ck "private: ${d##*/}" "$(stat -c '%a' "$d" 2>/dev/null || stat -f '%Lp' "$d" 2>/dev/null)" "700"
 done
@@ -1991,7 +1997,7 @@ tmux set -gu @claude_tabs_notice; tmux set -gu @claude_tabs_notice_tok
 tmux set -g @claude-tabs-auto-hooks on
 ahnotice=""
 for _i in 1 2 3; do
-	HOME=/dev/null/nope "$REPO/claude-tabs.tmux" >/dev/null 2>&1
+	HOME=/dev/null/nope CLAUDE_SETTINGS=/dev/null/nope/settings.json "$REPO/claude-tabs.tmux" >/dev/null 2>&1
 	ahnotice="$(tmux show -gqv @claude_tabs_notice)"
 	case "$ahnotice" in *'hooks NOT installed'*) break ;; esac
 	tmux set -gu @claude_tabs_notice; tmux set -gu @claude_tabs_notice_tok
@@ -2153,9 +2159,10 @@ rm -rf "$XDG_DATA_HOME/tmux-claude-tabs/sync.lock"; tmux kill-window -t "$SCRW" 
 # too. It used to require an inside-tmux shell and otherwise stop at "run this
 # other command", leaving the badges up. The default server is what `tmux`
 # with no -L reaches, so an isolated one is made by pointing TMUX_TMPDIR at a
-# private directory — never the machine's real default socket.
+# private directory — never the machine's real default socket. And never the
+# machine's tmux.conf: one with auto-hooks on rewired the real settings.json.
 UOD="$XDG_DATA_HOME/uo-sock"; mkdir -p "$UOD"; UOS="$XDG_DATA_HOME/uo-settings.json"; printf '{}' > "$UOS"
-env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$UOD" tmux new-session -d -s uo -x 120 -y 30
+env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$UOD" tmux -f /dev/null new-session -d -s uo -x 120 -y 30
 env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$UOD" tmux setw -g window-status-format ' #I:#W '
 env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$UOD" tmux run-shell "bash '$REPO/claude-tabs.tmux'" >/dev/null 2>&1; sleep 1
 ck "outside-tmux uninstall: the isolated default server got the plugin" \
