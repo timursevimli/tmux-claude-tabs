@@ -83,7 +83,7 @@ sleep 0.2
 POPUP=0
 for a in "$@"; do [ "$a" = --popup ] && POPUP=1; done
 # The popup shot needs a taller screen than the status-line strip does.
-if [ "$POPUP" = 1 ]; then COLS=112 ROWS=30
+if [ "$POPUP" = 1 ]; then COLS=112 ROWS=36
 elif [ "$SHOT" = 1 ]; then COLS=118 ROWS=6   # a strip: a few lines and the bar
 else COLS=118 ROWS=12
 fi
@@ -111,6 +111,11 @@ tmux new-window -t demo -n web   -d "$(fake_session '\n> add the retry path to t
 tmux new-window -t demo -n api   -d "$(fake_session '\n> drop the legacy /v1 routes\n\n  Grep  "/v1/" (14 files)\n\n Fourteen files still reference them; two are\n in the public SDK.\n\n  Bash  git rm -r src/routes/v1\n\n Allow this command? \n   1. Yes\n   2. No, tell Claude what to do differently\n\n ❯ ')"
 tmux new-window -t demo -n docs  -d "$(fake_session '\n> rewrite the install section\n\n  Edit  README.md  +31 -47\n\n Cut to one line plus the reload, with the\n settings.json edit disclosed above the\n snippet that turns it on.\n\n> ')"
 tmux new-window -t demo -n infra -d "$(fake_session '\n> deploy staging and watch it land\n\n  Bash  terraform apply -auto-approve\n        (running in the background)\n\n Applying. I will report when it settles.\n\n> ')"
+# The navigator lists the other agents too; the status-line strip has no room.
+if [ "$POPUP" = 1 ]; then
+	tmux new-window -t demo -n billing -d "$(fake_session '\n› round invoices per line, not per total\n\n• Edited src/invoice.ts (+9 -4)\n\n• Running npm test\n\n› ')"
+	tmux new-window -t demo -n mobile  -d "$(fake_session '\n┃ why does the login screen flicker?\n\n  The splash hides before the session loads,\n  so the form mounts twice.\n\n┃ ')"
+fi
 # docs holds three Claudes: two more panes, so the badge can carry its count
 tmux split-window -d -t demo:3 'sleep 300'
 tmux split-window -d -t demo:3 'sleep 300'
@@ -146,7 +151,7 @@ export TMUX="$(tmux display -p '#{socket_path}'),$(tmux display -p '#{pid}'),0"
 # showed through as single stray letters, which reads as a broken render
 # rather than as "a popup over your work".
 tmux set -g @claude-tabs-popup-width 100%
-tmux set -g @claude-tabs-popup-height 88%
+tmux set -g @claude-tabs-popup-height 91%
 # A quiet border and the same ground as the terminal: the default is a bright
 # line that draws the eye away from what the picture is about.
 tmux set -g popup-border-style 'fg=#504945'
@@ -202,6 +207,21 @@ if [ "$POPUP" = 1 ]; then
 		printf '%s' "{\"pid\":$!,\"sessionId\":\"demo-s$i\",\"kind\":\"interactive\",\"status\":\"$st\",\"cwd\":\"$dir\",\"statusUpdatedAt\":$(( ($(date +%s) - i * 70) * 1000 )),\"tmux\":\"demo:@$w.$p\"}" \
 			>"$SUP/$!.json"
 	done
+	agents="$DATA/tmux-claude-tabs/agents"
+	mkdir -p "$agents"
+	for w in 5 6; do
+		i=$((i + 1))
+		p="$(pane "$w")"
+		sleep 900 >/dev/null 2>&1 &
+		PIDS="$PIDS $!"
+		case $w in
+		5) st=busy agent=codex    dir=/home/you/billing ;;
+		6) st=idle agent=opencode dir=/home/you/mobile ;;
+		esac
+		printf '%s' "{\"pid\":$!,\"sessionId\":\"demo-s$i\",\"kind\":\"interactive\",\"agent\":\"$agent\",\"status\":\"$st\",\"cwd\":\"$dir\",\"statusUpdatedAt\":$(( ($(date +%s) - i * 70) * 1000 )),\"tmux\":\"demo:@$w.$p\"}" \
+			>"$agents/$!.json"
+	done
+	"$REPO/scripts/navigator.sh" sync poll   # no hook paints these two
 	spool="$DATA/tmux-claude-tabs/ended"
 	mkdir -p "$spool"
 	printf '%s\t%s\t%s\t%s\t%s\n' "$(( $(date +%s) - 8100 ))" demo-e1 /home/you/scraper prompt_input_exit - >"$spool/demo-e1"
@@ -229,7 +249,10 @@ shoot() {
 	rm -f "$out" "$res"
 
 	tmux set -g set-titles off      # let the terminal keep the title we gave it
-	open -na Ghostty --args --title="$SHOT_TITLE" \
+	# None of the machine's own config: its theme and window size got into the
+	# picture.
+	open -na Ghostty --args --config-default-files=false --title="$SHOT_TITLE" \
+		--theme='Gruvbox Dark' --font-family=Menlo --window-save-state=never \
 		--window-width="$COLS" --window-height="$ROWS" \
 		--background=#282828 --foreground=#ebdbb2 --window-decoration=false \
 		--background-image= --background-opacity=1 --font-size=26 \
