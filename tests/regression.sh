@@ -2293,18 +2293,23 @@ gone "$OCPID"
 "$REPO/scripts/navigator.sh" poll once "$CXS"
 ck "opencode: ctrl-x ends it and files the session" "$(cut -f2,6,7 "$SPOOL/ses_x" 2>/dev/null)" "ses_x	oc name	opencode"
 
-# The plugin itself, against a stand-in for OpenCode's context: a subagent's
-# pending permission must win over its parent's running turn.
+# OpenCode TUIs in the same directory see the same tabs, but each pane has
+# its own route. Only the selected session's family should affect its badge.
 if command -v node >/dev/null 2>&1; then
 	cp "$REPO/opencode/tui.js" "$CXD/tui.mjs"
 	cat >"$CXD/drive.mjs" <<'EOF'
 import plugin from "./tui.mjs"
 import { existsSync, readFileSync } from "node:fs"
 const file = `${process.env.XDG_DATA_HOME}/tmux-claude-tabs/agents/${process.pid}.json`
+const tabs = ["root", "work", "quiet"].map((sessionID) => ({ sessionID }))
+const sessionID = process.argv[2]
+const current = () => sessionID ? { type: "session", sessionID } : { type: "home" }
 const stop = plugin.setup({
-  ui: { router: { current: () => ({ type: "session", sessionID: "child" }) }, tabs: { enabled: () => false } },
+  ui: { router: { current }, tabs: { enabled: () => true, list: () => tabs } },
   data: { job: { list: () => [] }, session: {
-    root: () => "root", family: () => ["root", "child"], status: (id) => (id === "root" ? "running" : "idle"),
+    root: (id) => id === "child" ? "root" : id,
+    family: (id) => id === "root" ? ["root", "child"] : [id],
+    status: (id) => id === "root" || id === "work" ? "running" : "idle",
     get: () => ({ title: 'a "b" | c', location: { directory: "/w" } }),
     permission: { list: (id) => (id === "child" ? [{}] : undefined) }, form: { list: () => undefined } } },
 })
@@ -2313,8 +2318,12 @@ const r = JSON.parse(readFileSync(file, "utf8"))
 stop()
 console.log([r.sessionId, r.status, r.name, r.cwd, r.tmux.endsWith(process.env.TMUX_PANE), existsSync(file)].join("/"))
 EOF
+	oc_plugin() { TMUX_PANE="$T" node "$CXD/drive.mjs" "$@" 2>&1; }
 	ck "opencode plugin: record, urgency across subagents, clean-up" \
-		"$(TMUX_PANE=$T node "$CXD/drive.mjs" 2>&1)" "root/waiting/a b c//w/true/false"
+		"$(oc_plugin child)" "root/waiting/a b c//w/true/false"
+	ck "opencode plugin: another tab's permission does not mask work" "$(oc_plugin work | cut -d/ -f1,2)" "work/busy"
+	ck "opencode plugin: shared tabs leave a quiet pane idle" "$(oc_plugin quiet | cut -d/ -f1,2)" "quiet/idle"
+	ck "opencode plugin: home ignores shared tabs" "$(oc_plugin | cut -d/ -f1,2)" "/idle"
 else
 	sk "opencode plugin: no node"
 fi

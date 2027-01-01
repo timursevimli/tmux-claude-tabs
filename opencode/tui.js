@@ -22,16 +22,15 @@ export default {
     const startedAt = Date.now()
     // The readers are shell: they cut a value at the next quote, a row at a tab.
     const plain = (text) => text.replace(/["\\|\x00-\x1f]+/g, " ").trim()
-    let shown, prev, status, since, stopped
+    let prev, status, since, stopped
 
     const read = () => {
       const { session, job } = ctx.data
       const route = ctx.ui.router.current()
-      if (route.type === "session") shown = session.root(route.sessionID)
-      // Every open tab counts, and the subagents under each: the badge is the
-      // most urgent of them, as it is for several Claudes in one window.
-      const open = ctx.ui.tabs.enabled() ? ctx.ui.tabs.list().map((tab) => tab.sessionID) : []
-      const ids = [...new Set([...open, ...(shown ? [shown] : [])])].flatMap((id) => session.family(id))
+      // OpenCode shares the tab list across TUIs in the same directory (or
+      // globally). Only the current route tells us which session this pane shows.
+      const shown = route.type === "session" ? session.root(route.sessionID) : undefined
+      const ids = shown ? session.family(shown) : []
       const info = shown ? session.get(shown) : undefined
       return {
         sessionId: shown ?? "",

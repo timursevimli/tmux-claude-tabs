@@ -185,8 +185,9 @@ on, tmux links it at the next start after OpenCode's first run. Otherwise, once:
 ```
 
 That is one symlink in `~/.config/opencode/plugins/`; no config file is edited.
-Its badges are instant. With several session tabs open in one OpenCode, the
-badge is the most urgent of them.
+Each pane's badge follows the selected OpenCode session and its subagents.
+OpenCode can share its tab list across panes, so other tabs don't affect the
+badge. If you select the same session in two panes, both show its status.
 
 What differs from Claude:
 
