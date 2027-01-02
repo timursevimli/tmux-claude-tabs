@@ -20,6 +20,11 @@ sweep, navigator sort order, the jump key's walk, badge injection, key
 On a machine whose /bin/bash is 3.2 it also parses every script and runs the
 two data paths under it — the navigator was once dead on stock macOS while
 only the hook was being tested there.
+With fzf 0.42+ a test pane drives the navigator through agent, state and
+project filters, both alternate sort orders, an empty result, live refresh
+while searching, forgetting a filtered history entry, reset and reopening.
+It checks that the next-key hints match the actual transitions and that `F1`
+reveals counts and shortcuts without losing the query.
 It needs bash, tmux, jq, fzf (the picker checks skip without it) and python3 (one fixture spawns a process with no
 controlling terminal), and never touches your real tmux server or
 `~/.claude` (supervisor and data dirs are overridden via env).

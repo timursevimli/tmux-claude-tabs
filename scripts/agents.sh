@@ -8,15 +8,14 @@
 # Row: rank \t kind \t id \t aux \t cwd \t badge \t where \t dir \
 #      \t state \t src \t emoji \t colour \t agent_status \t status_at \t sname \t agent
 #   dir is display only: the agent, the path, then the session's names.
-#   sname: the short session name ("rusolv-28"), live rows only, else "-".
+#   sname: the short session name ("rusolv-28"), or "-" when unknown.
 #   agent: claude, codex or opencode.
 #   live: id = pane_id,    aux = pid
 #   lost: id = session_id, aux = pid          (rank 4: below every placed
 #         session, above the ended ones — there is nowhere to jump to)
 #   hist: id = session_id, aux = transcript_path
-# Trailing columns 9-14 exist for `navigator sync`. status_age is how many
-# seconds ago the supervisor last CHANGED this session's status ("-" when
-# unknown, e.g. on the legacy CLI path) — `sync` needs it to tell a fresh
+# Column 14 is the last status change or session end, in epoch seconds ("-"
+# when unknown, e.g. on the legacy CLI path) — `sync` needs it to tell a fresh
 # supervisor verdict from one that predates what the hooks saw. No plumbing field is ever
 # empty ("-" placeholder) — IFS-tab `read` collapses consecutive tabs.
 # CLAUDE_TABS_PLAIN=1 disables the ANSI colours (the display-menu fallback).
@@ -616,9 +615,9 @@ if [ -n "$live_base" ]; then
 				# only clue left to where the session went.
 				w = "unplaced " where
 				w = pad(w, cw(w), 17)
-				printf "4\tlost\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t-\t%s\n",
+				printf "4\tlost\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n",
 					$7, pid, cwd, badge, w, path, state, src, e, c,
-					(status == "" ? "-" : status), (age < 0 ? "-" : age), ag
+					(status == "" ? "-" : status), (age < 0 ? "-" : age), (sn == "" ? "-" : sn), ag
 				next
 			}
 			printf "%d\tlive\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n",
@@ -702,14 +701,14 @@ shown="$(get_tmux_option @claude-tabs-history-shown 15)"
 		# emoji, which are two. Counting it as two padded these rows a cell
 		# short and left the ended block visibly out of line with the live one.
 		agecol = pad(a " ago", cw(a) + 4, 17)
-		if (plain != "")
-			printf "5\thist\t%s\t%s\t%s\t%s\t%s\t%s\tended\t-\t-\t0\t-\t-\t-\t%s\n",
-				sid, tp, cwd, pad("⏹ " reason, 2 + cw(reason), 19), agecol, path, ag
-		else
-			printf "5\thist\t%s\t%s\t%s\t%s\t%s\t\033[90m%s\033[0m\tended\t-\t-\t0\t-\t-\t-\t%s\n",
-				sid, tp, cwd,
-				pad("⏹ \033[90m" reason "\033[0m", 2 + cw(reason), 19),
-				pad("\033[90m" a " ago\033[0m", cw(a) + 4, 17), path, ag
+		badge = "⏹ " (plain != "" ? reason : "\033[90m" reason "\033[0m")
+		if (plain == "") {
+			path = "\033[90m" path "\033[0m"
+			agecol = pad("\033[90m" a " ago\033[0m", cw(a) + 4, 17)
+		}
+		printf "5\thist\t%s\t%s\t%s\t%s\t%s\t%s\tended\t-\t-\t0\t-\t%s\t%s\t%s\n",
+			sid, tp, cwd, pad(badge, 2 + cw(reason), 19), agecol, path,
+			(ts > 0 ? ts : "-"), (nm == "" ? "-" : nm), ag
 		out++
 	}
 '

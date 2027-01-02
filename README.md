@@ -113,6 +113,35 @@ both refresh while it is open.
 The preview is a live capture of the selected session's screen; for an ended
 session, the last replies from its transcript.
 
+With **fzf 0.42+**, the first row shows the current filters. The hints below
+show what one keypress will do. Here you're looking at Claude sessions;
+`Tab` switches to Codex and `Shift+Tab` shows only live sessions.
+
+```text
+Agent: Claude       State: All             Project: All       Sort: Priority
+Tab → Codex         Shift+Tab → Live       Ctrl+P → Current   Ctrl+S → Recent
+```
+
+| Key | Action |
+| --- | --- |
+| `Tab` | Cycle agents: All → Claude → Codex → OpenCode |
+| `Shift+Tab` | Cycle states: All → Live → Waiting → History |
+| `Ctrl+S` | Sort by Priority → Recent → Name |
+| `Ctrl+P` | Toggle the current project (the Git working tree, or the exact directory outside Git) |
+| `Ctrl+/` | Hide or show the preview |
+| `Ctrl+U` | Clear the search, reset filters and restore priority order |
+| `F1` | Show or hide all agent and state counts and the full key guide |
+
+For example, select **OpenCode** and **History**, then type part of the session
+name. The counts in `F1` include the other filters and exclude the text search.
+Opening help and refreshing the list both preserve the filters, sort and search.
+Each new popup starts with all agents and states.
+
+**Waiting** includes permission prompts, plan approvals and errors. **Recent**
+uses the last status change for live sessions and the end time for history.
+**Name** uses the directory name when the session has no name. The history
+limit (`@claude-tabs-history-shown`, default 15) applies before filtering.
+
 | Key      | Live session                                                                                                      | Ended session                       |
 | -------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
 | `enter`  | jump to its pane, in any tmux session                                                                             | new window there, `claude --resume` |
@@ -292,6 +321,7 @@ is the whole uninstall.
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
 | the tmux server                    | badge segments in both window-status formats, a wrapper around `automatic-rename-format` (yours is kept and restored on uninstall), a notice segment in `status-right` (whose length it raises to 140 and restores on uninstall), nine hooks (self-heal, pane exit, pane move), the key bindings, one poller process | `claude-tabs.tmux uninstall` |
 | `~/.local/share/tmux-claude-tabs/` | ended-session records (with the session's name), one small file per running Codex or OpenCode, the current turn markers, one menu-row file per attached client, a sync lock; the trace log if you turn it on. Created mode 700 — it lists your project paths                                                                                                            | `rm -r`                      |
+| `$TMPDIR/claude-tabs.*` | private copy of the current rows and filter settings for each open fzf 0.42+ popup | closing the popup |
 | `~/.config/opencode/plugins/`      | **only with `auto-hooks` / `hooks/install.sh --opencode`:** a symlink to this plugin's `opencode/`                                                                                     | `hooks/install.sh --uninstall`     |
 | `~/.claude/settings.json`          | **only with `auto-hooks` / `hooks/install.sh`:** the 13 hook entries                                                                                                    | `hooks/install.sh --uninstall`     |
 

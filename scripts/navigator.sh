@@ -4,7 +4,8 @@
 #
 #   navigator.sh open <client> <cwd>    key binding entry: popup (fzf) or menu
 #   navigator.sh pick <client> <cwd>    runs inside the popup
-#   navigator.sh rows                   row feed (fzf reload)
+#   navigator.sh rows [cached]          row feed (fzf reload)
+#   navigator.sh filter <key>           change this popup's filters
 #   navigator.sh watch <pane> <sid> [n]  follow a session until its
 #                                       background work settles
 #   navigator.sh poll <token>           per-server poller: follow the
@@ -32,6 +33,24 @@ me="$DIR/navigator.sh"
 # which the format expander does not recognise, so %q alone was not enough.
 me_fmt="${me//"#"/"##"}"
 T=$'\t'
+
+# Keep the common actions visible; F1 opens the rest alongside the counts.
+picker_keys() {
+	local cols="${FZF_COLUMNS:-${CLAUDE_TABS_COLUMNS:-100}}"
+	if [ "$1" = 1 ]; then
+		printf '%s\n' \
+			'Enter   Open/resume   Ctrl+N  New here    Ctrl+R  Refresh' \
+			'Ctrl+X  Kill/forget   Alt+N   New in dir  Ctrl+/  Preview' \
+			'Ctrl+P  Project       Ctrl+S  Sort        Ctrl+U  Reset' \
+			'Esc     Close         F1      Back'
+	elif [ "$cols" -ge 72 ]; then
+		printf '%s\n' 'Enter Open    Ctrl+U Reset    Ctrl+/ Preview    F1 Help    Esc Close'
+	elif [ "$cols" -ge 54 ]; then
+		printf '%s\n' 'Enter Open   Ctrl+U Reset   Ctrl+/ Preview   F1 Help'
+	else
+		printf '%s\n' 'Enter Open   Ctrl+U Reset   F1 Help'
+	fi
+}
 
 # tmux's #[fg=colourN] wants a 256-colour PALETTE index, but the column this
 # used to read from agents.sh is an ANSI SGR number (31 red, 32 green, 34 blue,
@@ -332,8 +351,39 @@ menuact)
 	esac
 	;;
 
-rows)
-	exec "$DIR/agents.sh"
+rows | filter)
+	# Only callbacks from a running picker have this directory. Plain `rows`,
+	# the no-fzf menu and the poller keep the original row format and order.
+	view="${CLAUDE_TABS_PICKER:-}"
+	if [ ! -d "$view" ]; then
+		[ "$cmd" = rows ] && exec "$DIR/agents.sh"
+		exit 0
+	fi
+	if [ "$cmd" = rows ] && [ "${1:-}" != cached ]; then
+		# A keypress can interrupt a periodic reload. Keep the last complete
+		# snapshot available until the new one is ready.
+		"$DIR/agents.sh" >"$view/rows.$$" && mv "$view/rows.$$" "$view/rows"
+	fi
+	read -r agent state order here details <"$view/filters" || exit 1
+	if [ "$cmd" = filter ]; then
+		# execute-silent serializes keypresses even when fzf cancels a reload.
+		case "${1:-}" in
+		agent) agent=$((agent % 4 + 1)) ;;
+		state) state=$((state % 4 + 1)) ;;
+		sort) order=$((order % 3 + 1)) ;;
+		project) here=$((1 - here)) ;;
+		help) details=$((1 - details)) ;;
+		reset) agent=1; state=1; order=1; here=0 ;;
+		*) exit 1 ;;
+		esac
+		printf '%s %s %s %s %s\n' "$agent" "$state" "$order" "$here" "$details" >"$view/next" &&
+			mv "$view/next" "$view/filters" || exit 1
+		[ "$1" != help ] || picker_keys "$details"
+		exit 0
+	fi
+	awk -v agent="$agent" -v state="$state" -v order="$order" -v here="$here" \
+		-v details="$details" -v tree="${CLAUDE_TABS_TREE:-0}" -f "$DIR/picker.awk" "$view/rows" |
+		LC_ALL=C sort -t "$T" -k1,1n -k2,2nr -k3,3 -k4,4n | cut -f5-
 	;;
 
 watch)
@@ -1405,7 +1455,7 @@ poll)
 
 pick)
 	client="${1:-}"
-	invoke_cwd="${2:-}"
+	invoke_cwd="${2:-$PWD}"
 	rows="$("$DIR/agents.sh")"
 	if [ -z "$rows" ]; then
 		msg "$client" "$(no_sessions_reason)"
@@ -1467,16 +1517,67 @@ pick)
 	# terminal advances it to the next multiple of eight, which made the list
 	# ragged whenever labels differed in length. agents.sh pads columns 6 and 7
 	# to fixed widths; this stops the tab from undoing that.
-	sel="$(printf '%s\n' "$rows" | fzf --ansi --delimiter="$T" --with-nth=6,7,8 \
-		--tabstop=1 --reverse --cycle --no-multi \
-		--header="$hdr" \
-		--preview="$(printf '%q' "$DIR/preview.sh") {2} {3} {4} {16}" \
-		--preview-window='up,65%,follow' \
-		--bind="ctrl-r:reload($(printf '%q' "$me") rows)" \
-		--bind="ctrl-x:execute-silent($(printf '%q' "$me") dispose {2} {3} {4})+reload(sleep 0.3; $(printf '%q' "$me") rows)" \
-		--bind="ctrl-n:execute-silent($(printf '%q new %q %q' "$me" "$client" "$invoke_cwd"))+abort" \
-		${watch_args[@]+"${watch_args[@]}"} \
-		${extra[@]+"${extra[@]}"})" || exit 0
+	# One private snapshot per popup. The trap runs before jump/resume
+	# execs and also on Esc, errors and alt-n's replacement picker.
+	sel="$(
+		unset CLAUDE_TABS_PICKER
+		preview='up,65%,follow'
+		if { [ "$fzmaj" -gt 0 ] || [ "$fzmin" -ge 42 ]; } &&
+			view="$(mktemp -d "${TMPDIR:-/tmp}/claude-tabs.XXXXXXXX" 2>/dev/null)"; then
+			trap 'rm -rf -- "$view"' EXIT
+			export CLAUDE_TABS_PICKER="$view"
+			read -r lines cols <<<"$(stty size 2>/dev/null)"
+			export CLAUDE_TABS_COLUMNS="${cols:-100}"
+			preview='up,55%,follow'
+			[ "${lines:-30}" -ge 26 ] || preview='up,40%,follow'
+			export CLAUDE_TABS_TREE=0
+			if CLAUDE_TABS_PROJECT="$(git -C "$invoke_cwd" rev-parse --show-toplevel 2>/dev/null)"; then
+				CLAUDE_TABS_TREE=1
+			else
+				CLAUDE_TABS_PROJECT="$invoke_cwd"
+			fi
+			export CLAUDE_TABS_PROJECT
+			printf '%s\n' "$rows" >"$view/rows"
+			printf '1 1 1 0 0\n' >"$view/filters"
+			rows="$("$me" rows cached)"
+			nav='"$CLAUDE_TABS_NAV"'
+			watch_args+=(--header-lines=2 --no-sort --bind 'ctrl-/:toggle-preview'
+				--prompt='  Search › ' --no-separator --color=header:-1)
+			# fzf 0.63 added a footer. On older releases the key guide
+			# shares the header area with the two filter rows.
+			if [ "$fzmaj" -gt 0 ] || [ "$fzmin" -ge 63 ]; then
+				hdr=''
+				preview="$preview,border-bottom,noinfo"
+				# The built-in counter spins throughout the periodic reload
+				# delay. Update a quiet count only when results change.
+				watch_args+=(--header-first --info=hidden --input-border=bottom --input-label-pos=-3
+					--bind 'result:transform-input-label:[ "$FZF_MATCH_COUNT" = 0 ] && echo " No matches · Ctrl+U reset " || echo " $FZF_MATCH_COUNT / $FZF_TOTAL_COUNT "'
+					--footer="$(picker_keys 0)" --footer-border=top
+					--bind "f1:transform-footer($nav filter help)+reload-sync($nav rows cached)")
+			else
+				hdr="$(picker_keys 0)"
+				watch_args+=(--info=inline-right --bind "f1:transform-header($nav filter help)+reload-sync($nav rows cached)")
+			fi
+			for binding in tab:agent shift-tab:state ctrl-s:sort ctrl-p:project ctrl-u:reset; do
+				key="${binding%:*}"
+				action="${binding#*:}"
+				clear=""
+				[ "$action" = reset ] && clear="clear-query+"
+				watch_args+=(--bind "$key:${clear}execute-silent($nav filter $action)+reload-sync($nav rows cached)")
+			done
+		fi
+		# Even --header="" reserves a line and puts --header-lines below the prompt.
+		[ -z "$hdr" ] || watch_args+=(--header="$hdr")
+		printf '%s\n' "$rows" | fzf --ansi --delimiter="$T" --with-nth=6,7,8 \
+			--tabstop=1 --reverse --cycle --no-multi \
+			--preview="$(printf '%q' "$DIR/preview.sh") {2} {3} {4} {16}" \
+			--preview-window="$preview" \
+			--bind="ctrl-r:reload($(printf '%q' "$me") rows)" \
+			--bind="ctrl-x:execute-silent($(printf '%q' "$me") dispose {2} {3} {4})+reload(sleep 0.3; $(printf '%q' "$me") rows)" \
+			--bind="ctrl-n:execute-silent($(printf '%q new %q %q' "$me" "$client" "$invoke_cwd"))+abort" \
+			${watch_args[@]+"${watch_args[@]}"} \
+			${extra[@]+"${extra[@]}"}
+	)" || exit 0
 	[ -n "$sel" ] || exit 0
 	IFS="$T" read -r _rank kind id aux cwd _badge where _rest <<<"$sel"
 	case "$kind" in

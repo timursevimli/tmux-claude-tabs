@@ -1896,6 +1896,82 @@ if command -v fzf >/dev/null 2>&1; then
 			"$(echo x | fzf --track --bind 'load:reload-sync(true)+refresh-preview' --filter x 2>/dev/null)" "x"
 		ck "fzf accepts the newdir become binding" \
 			"$(echo x | fzf --bind 'alt-n:become(true)' --filter x 2>/dev/null)" "x"
+
+		# Drive the actual picker with a waiting Claude and four ended
+		# sessions. The project name occurs in a sibling path as well.
+		VROOT="$XDG_DATA_HOME/picker"
+		VH="$VROOT/tmux-claude-tabs/ended"
+		mkdir -p "$VH" "$VROOT/sup"
+		VP=$(tmux new-window -d -P -F '#{pane_id}' -t alpha: 'sleep 90')
+		VPID=$(tmux display -p -t "$VP" '#{pane_pid}')
+		VNOW=$(date +%s)
+		printf '{"pid":%s,"kind":"interactive","sessionId":"vlive","status":"waiting","statusUpdatedAt":%s000,"cwd":"/app","name":"Lime","tmux":"alpha:@1.%s"}\n' \
+			"$VPID" "$((VNOW-300))" "$VP" >"$VROOT/sup/$VPID.json"
+		vhist() { printf '%s\t%s\t%s\tended\t-\t%s\t%s\n' "$((VNOW-$1))" "$2" "$3" "$4" "$5" >"$VH/$2"; }
+		vhist 20 ses_z /app Zebra opencode
+		vhist 40 ses_a /app Apple opencode
+		vhist 60 ses_b /app-copy Berry opencode
+		vhist 80 other /app Melon codex
+		vopen() {
+			tmux new-window -t alpha: -P -F '#{pane_id}' -d \
+				"XDG_DATA_HOME='$VROOT' CLAUDE_TABS_SUPERVISOR_DIR='$VROOT/sup' '$REPO/scripts/navigator.sh' pick '' /app"
+		}
+		vsee() {
+			local screen names
+			for _ in $(seq 1 50); do
+				screen="$(tmux capture-pane -p -t "$VF" 2>/dev/null)"
+				# fzf can redraw the header before the matching rows.
+				if [[ "$screen" == *"$1"* ]]; then
+					[ "$#" -gt 1 ] || { echo seen; return; }
+					names="$(awk '/ \/app(-copy)?  / {print $NF}' <<<"$screen" | paste -sd, -)"
+					[ "$names" != "$2" ] || { echo seen; return; }
+				fi
+				sleep 0.1
+			done
+		}
+		tmux set -g @claude-tabs-popup-refresh 1
+		VF=$(vopen)
+		ck "picker starts with current filters and next actions" \
+			"$(vsee 'Agent: All')/$(vsee 'Tab → Claude')/$(vsee 'Shift+Tab → Live')/$(vsee 'F1 Help')" "seen/seen/seen/seen"
+		ck "picker: counters and secondary commands start hidden" \
+			"$(tmux capture-pane -p -t "$VF" | grep -cE 'OpenCode 3|Kill/forget')" 0
+		tmux send-keys -t "$VF" C-_ C-s
+		ck "picker: recent mixes live and ended by timestamp" "$(vsee 'Sort: Recent' Zebra,Apple,Berry,Melon,Lime)" seen
+		tmux send-keys -t "$VF" Tab
+		ck "picker: Tab selects the advertised agent and shows who comes next" \
+			"$(vsee 'Agent: Claude' Lime)/$(vsee 'Tab → Codex')" seen/seen
+		tmux send-keys -t "$VF" Tab Tab BTab BTab
+		ck "picker: even an empty result shows how to reach history" \
+			"$(vsee 'State: Waiting' '')/$(vsee 'Shift+Tab → History')" seen/seen
+		if [ "${fzv%%.*}" -gt 0 ] || [ "$fzmin" -ge 63 ]; then
+			ck "picker: empty list offers a reset" "$(vsee 'No matches · Ctrl+U reset')" seen
+		fi
+		tmux send-keys -t "$VF" BTab C-p C-s
+		ck "picker: history, agent, project and name sort compose" "$(vsee 'Sort: Name' Apple,Zebra)" seen
+		ck "picker: both filters show the return to All" \
+			"$(vsee 'Agent: OpenCode')/$(vsee ' Tab → All')/$(vsee 'Shift+Tab → All')" seen/seen/seen
+		tmux send-keys -t "$VF" Zebra
+		ck "picker: search inside the filters" "$(vsee 'Search › Zebra' Zebra)" seen
+		tmux send-keys -t "$VF" F1
+		ck "picker: F1 shows counts and shortcuts without changing the search" \
+			"$(vsee '[OpenCode 2]' Zebra)/$(vsee 'Kill/forget')" seen/seen
+		vhist 10 ses_c /app Cherry opencode
+		ck "picker: auto-refresh updates counts and keeps the query" "$(vsee '[History 3]' Zebra)" seen
+		tmux send-keys -t "$VF" C-x
+		ck "picker: forget still acts on the filtered row" "$(vsee '[History 2]' '')/$([ -e "$VH/ses_z" ] && echo kept || echo gone)" "seen/gone"
+		tmux send-keys -t "$VF" F1
+		ck "picker: leaving help restores the view and keeps the search" \
+			"$(vsee 'State: History' '')/$(vsee 'Search › Zebra')/$(vsee 'F1 Help')" seen/seen/seen
+		tmux send-keys -t "$VF" C-u
+		ck "picker: reset clears the query, filters and sort" "$(vsee 'Sort: Priority')/$(vsee 'Agent: All')/$(vsee 'Lime')" "seen/seen/seen"
+		tmux send-keys -t "$VF" Tab
+		ck "picker: agent after forget" "$(vsee 'Agent: Claude' Lime)" seen
+		tmux send-keys -t "$VF" Escape
+		VF=$(vopen)
+		ck "picker: the next popup starts fresh" "$(vsee 'Agent: All')/$(vsee 'State: All')" seen/seen
+		tmux send-keys -t "$VF" Escape
+		tmux set -gu @claude-tabs-popup-refresh
+		tmux kill-window -t "$VP"
 	else
 		sk "fzf watch binding: fzf < 0.42"
 	fi
