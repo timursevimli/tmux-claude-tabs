@@ -2081,7 +2081,7 @@ printf '%s' "{\"pid\":$NRPID,\"sessionId\":\"needsyou\",\"kind\":\"interactive\"
 # the ordinary state of any session whose status has not changed recently.
 printf '%s' '{"session_id":"needsyou"}' | TMUX_PANE=$NRT "$REPO/hooks/claude-tabs.sh" prompt >/dev/null 2>&1
 printf '%s' '{"session_id":"needsyou"}' | TMUX_PANE=$NRT "$REPO/hooks/claude-tabs.sh" stop >/dev/null 2>&1
-ck "needs-you: the badge starts settled, and `seen` is newer than the record" \
+ck 'needs-you: the badge starts settled, and `seen` is newer than the record' \
 	"$(tmux show -pqv -t "$NRT" @claude_tabs_state 2>/dev/null)" "done"
 tmux set -g @claude-tabs-stale-after '1s'
 sleep 2
